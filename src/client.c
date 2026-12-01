@@ -60,6 +60,7 @@
 #include "session.h"
 #include "settings.h"
 #include "stacking.h"
+#include "tabbing.h"
 #include "startup_notification.h"
 #include "transients.h"
 #include "workspaces.h"
@@ -268,6 +269,7 @@ clientUpdateName (Client *c)
     if (refresh)
     {
         frameQueueDraw (c, TRUE);
+        tabbingRedraw (c);
     }
 }
 
@@ -344,6 +346,8 @@ clientUpdateAllFrames (ScreenInfo *screen_info, int mask)
         }
 
     }
+    /* decoration sizes may have changed */
+    tabbingThemeChanged (screen_info);
 }
 
 void
@@ -876,6 +880,8 @@ clientConfigure (Client *c, XWindowChanges * wc, unsigned long mask, unsigned sh
     c->applied_geometry.y = c->y;
     c->applied_geometry.width = c->width;
     c->applied_geometry.height = c->height;
+
+    tabbingConfigured (c);
 }
 
 void
@@ -915,6 +921,11 @@ clientMoveResizeWindow (Client *c, XWindowChanges * wc, unsigned long mask)
             && (c->screen_info->params->borderless_maximize)))
     {
         /* Not allowed in fullscreen mode */
+        mask &= ~(CWX | CWY | CWWidth | CWHeight);
+    }
+    if (tabbingIsDocked (c))
+    {
+        /* the layout decides where a docked window is */
         mask &= ~(CWX | CWY | CWWidth | CWHeight);
     }
     /* clean up buggy requests that set all flags */
@@ -2081,6 +2092,7 @@ clientUnframe (Client *c, gboolean remap)
     screen_info = c->screen_info;
     display_info = screen_info->display_info;
 
+    tabbingRemoveClient (c);
     clientRemoveFromList (c);
     compositorSetClient (display_info, c->frame, NULL);
 
@@ -2214,6 +2226,7 @@ clientUnframeAll (ScreenInfo *screen_info)
     TRACE ("entering");
 
     display_info = screen_info->display_info;
+    tabbingShutdown (screen_info);
     clientSetFocus (screen_info, NULL, myDisplayGetCurrentTime (display_info), FOCUS_IGNORE_MODAL);
     XSync (display_info->dpy, FALSE);
     myDisplayGrabServer (display_info);
@@ -2287,7 +2300,7 @@ clientGetFromWindow (Client *c, Window w, unsigned short mode)
     return NULL;
 }
 
-static void
+void
 clientSetWorkspaceSingle (Client *c, guint ws)
 {
     ScreenInfo *screen_info;
@@ -2364,6 +2377,7 @@ clientSetWorkspace (Client *c, guint ws, gboolean manage_mapping)
         }
     }
     g_list_free (list_of_windows);
+    tabbingSetWorkspace (c, ws, manage_mapping);
 }
 
 static void
@@ -2383,7 +2397,8 @@ clientShowSingle (Client *c, gboolean deiconify)
     screen_info = c->screen_info;
     display_info = screen_info->display_info;
 
-    if ((c->win_workspace == screen_info->current_ws) || FLAG_TEST (c->flags, CLIENT_FLAG_STICKY))
+    if (((c->win_workspace == screen_info->current_ws) || FLAG_TEST (c->flags, CLIENT_FLAG_STICKY))
+        && !tabbingIsHidden (c))
     {
         TRACE ("showing client \"%s\" (0x%lx)", c->name, c->window);
         FLAG_SET (c->xfwm_flags, XFWM_FLAG_VISIBLE);
@@ -2416,6 +2431,11 @@ clientShow (Client *c, gboolean deiconify)
     g_return_if_fail (c != NULL);
     TRACE ("client \"%s\" (0x%lx)", c->name, c->window);
 
+    if (deiconify)
+    {
+        tabbingDeiconify (c);
+    }
+
     list_of_windows = clientListTransientOrModal (c);
     for (list = g_list_last (list_of_windows); list; list = g_list_previous (list))
     {
@@ -2429,6 +2449,7 @@ clientShow (Client *c, gboolean deiconify)
         clientShowSingle (c2, deiconify);
     }
     g_list_free (list_of_windows);
+    tabbingUpdateVisibility (c->screen_info);
 
     /* Update working area as windows have been shown */
     if (FLAG_TEST (c->flags, CLIENT_FLAG_HAS_STRUT))
@@ -2486,6 +2507,11 @@ clientWithdraw (Client *c, guint ws, gboolean iconify)
     g_return_if_fail (c != NULL);
     TRACE ("client \"%s\" (0x%lx)", c->name, c->window);
 
+    if (iconify)
+    {
+        tabbingIconify (c, ws);
+    }
+
     list_of_windows = clientListTransientOrModal (c);
     for (list = list_of_windows; list; list = g_list_next (list))
     {
@@ -2531,6 +2557,7 @@ clientWithdraw (Client *c, guint ws, gboolean iconify)
         clientWithdrawSingle (c2, list_of_windows, iconify);
     }
     g_list_free (list_of_windows);
+    tabbingUpdateVisibility (c->screen_info);
 
     /* Update working area as windows have been hidden */
     if (FLAG_TEST (c->flags, CLIENT_FLAG_HAS_STRUT))
@@ -2555,6 +2582,7 @@ clientWithdrawAll (Client *c, guint ws)
         c2 = (Client *) list->data;
 
         if ((c2 != c)
+            && !(c && tabbingSameDock (c, c2))
             && CLIENT_CAN_HIDE_WINDOW (c2)
             && !clientIsTransientOrModal (c2))
         {
@@ -2591,7 +2619,7 @@ clientClearAllShowDesktop (ScreenInfo *screen_info)
 void
 clientToggleShowDesktop (ScreenInfo *screen_info)
 {
-    GList *list;
+    GList *list, *stack;
 
     TRACE ("entering");
 
@@ -2600,21 +2628,26 @@ clientToggleShowDesktop (ScreenInfo *screen_info)
                     FOCUS_IGNORE_MODAL);
     if (screen_info->show_desktop)
     {
-        for (list = screen_info->windows_stack; list; list = g_list_next (list))
+        stack = g_list_copy (screen_info->windows_stack);
+        for (list = stack; list; list = g_list_next (list))
         {
             Client *c = (Client *) list->data;
-            if ((c->type & WINDOW_REGULAR_FOCUSABLE)
+            /* a tab behind another one goes and comes back with that one's dock */
+            if ((c->type & WINDOW_REGULAR_FOCUSABLE) && !tabbingIsHidden (c)
                 && !FLAG_TEST (c->flags, CLIENT_FLAG_ICONIFIED | CLIENT_FLAG_SKIP_TASKBAR))
             {
                 FLAG_SET (c->xfwm_flags, XFWM_FLAG_WAS_SHOWN);
                 clientWithdraw (c, c->win_workspace, TRUE);
             }
         }
+        g_list_free (stack);
         clientFocusTop (screen_info, WIN_LAYER_DESKTOP, myDisplayGetCurrentTime (screen_info->display_info));
     }
     else
     {
-        for (list = g_list_last(screen_info->windows_stack); list; list = g_list_previous (list))
+        /* showing a window may rearrange the stack, so walk a copy of it */
+        stack = g_list_copy (screen_info->windows_stack);
+        for (list = g_list_last (stack); list; list = g_list_previous (list))
         {
             Client *c = (Client *) list->data;
             if (FLAG_TEST (c->xfwm_flags, XFWM_FLAG_WAS_SHOWN))
@@ -2623,6 +2656,7 @@ clientToggleShowDesktop (ScreenInfo *screen_info)
             }
             FLAG_UNSET (c->xfwm_flags, XFWM_FLAG_WAS_SHOWN);
         }
+        g_list_free (stack);
         clientFocusTop (screen_info, WIN_LAYER_FULLSCREEN, myDisplayGetCurrentTime (screen_info->display_info));
     }
 }
@@ -2805,6 +2839,7 @@ clientSetLayer (Client *c, guint l)
         }
     }
     g_list_free (list_of_windows);
+    tabbingSetLayer (c, l);
 
     if (clientGetLastRaise (c->screen_info) == c)
     {
@@ -2843,6 +2878,12 @@ clientShade (Client *c)
     else if (FLAG_TEST (c->flags, CLIENT_FLAG_SHADED))
     {
         TRACE ("client \"%s\" (0x%lx) is already shaded", c->name, c->window);
+        return;
+    }
+
+    else if (tabbingIsDocked (c))
+    {
+        TRACE ("not shading the docked \"%s\" (0x%lx)", c->name, c->window);
         return;
     }
 
@@ -2977,6 +3018,7 @@ clientStick (Client *c, gboolean include_transients)
     }
     clientSetWorkspace (c, screen_info->current_ws, TRUE);
     clientSetNetState (c);
+    tabbingStick (c, TRUE);
 }
 
 void
@@ -3015,6 +3057,7 @@ clientUnstick (Client *c, gboolean include_transients)
     }
     clientSetWorkspace (c, screen_info->current_ws, TRUE);
     clientSetNetState (c);
+    tabbingStick (c, FALSE);
 }
 
 void
@@ -3112,6 +3155,11 @@ void clientToggleFullscreen (Client *c)
     {
         FLAG_TOGGLE (c->flags, CLIENT_FLAG_FULLSCREEN);
         clientUpdateFullscreenState (c);
+        if (tabbingIsDocked (c))
+        {
+            tabbingQueueLayout (c->screen_info);
+            tabbingUpdateVisibility (c->screen_info);
+        }
     }
 }
 
@@ -3408,6 +3456,11 @@ clientToggleMaximizedAtPoint (Client *c, gint cx, gint cy, int mode, gboolean re
         return FALSE;
     }
 
+    if (tabbingToggleMaximized (c, cx, cy, mode))
+    {
+        return TRUE;
+    }
+
     if (c->tile_mode != TILE_NONE)
     {
         clientUntile (c);
@@ -3566,6 +3619,7 @@ moveToMonitorPropertiesComp (const MoveToMonitorProperties *a, const MoveToMonit
 static void
 clientMoveToMonitor (Client *c, GdkMonitor *current_monitor, GdkMonitor *target_monitor)
 {
+    tabbingBeginUserOp (c, 0);
     /* Transform x,y coords based on their relative position on monitor
      * - We transform c->x/y in case we're currently a floating window
      * - We also transform saved_geometry in case we're currently fullscreen/maximised/tiled
@@ -3622,6 +3676,7 @@ clientMoveToMonitor (Client *c, GdkMonitor *current_monitor, GdkMonitor *target_
         /* Finally, re-draw to ensure everything updated */
         clientReconfigure (c, CFG_FORCE_REDRAW);
     }
+    tabbingEndUserOp ();
 }
 
 static void
@@ -3721,7 +3776,7 @@ clientTile (Client *c, gint cx, gint cy, tilePositionType tile, gboolean send_co
     g_return_val_if_fail (c != NULL, FALSE);
     TRACE ("client \"%s\" (0x%lx)", c->name, c->window);
 
-    if (!CLIENT_CAN_TILE_WINDOW (c))
+    if (!CLIENT_CAN_TILE_WINDOW (c) || tabbingIsDocked (c))
     {
         return FALSE;
     }
@@ -4085,6 +4140,7 @@ clientScreenResize(ScreenInfo *screen_info, gboolean fully_visible, gboolean rel
     }
 
     g_list_free (list_of_windows);
+    tabbingWorkareaChanged (screen_info);
 }
 
 void

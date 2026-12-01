@@ -35,6 +35,7 @@
 #include "mywindow.h"
 #include "client.h"
 #include "stacking.h"
+#include "tabbing.h"
 #include "netwm.h"
 #include "transients.h"
 #include "frame.h"
@@ -77,6 +78,7 @@ clientApplyStackList (ScreenInfo *screen_info)
     myDisplayErrorTrapPopIgnored (screen_info->display_info);
 
     g_free (xwinstack);
+    tabbingRestack (screen_info);
 }
 
 Client *
@@ -244,7 +246,8 @@ clientAtPosition (ScreenInfo *screen_info, int x, int y, GList * exclude_list)
         if ((frameX (c2) <= x) && (frameX (c2) + frameWidth (c2) >= x)
             && (frameY (c2) <= y) && (frameY (c2) + frameHeight (c2) >= y))
         {
-            if (clientSelectMask (c2, NULL, SEARCH_INCLUDE_SKIP_PAGER | SEARCH_INCLUDE_SKIP_TASKBAR, WINDOW_REGULAR_FOCUSABLE)
+            if (!tabbingIsHidden (c2)
+                && clientSelectMask (c2, NULL, SEARCH_INCLUDE_SKIP_PAGER | SEARCH_INCLUDE_SKIP_TASKBAR, WINDOW_REGULAR_FOCUSABLE)
                 && !g_list_find (exclude_list, (gconstpointer) c2))
             {
                 c = c2;
@@ -388,6 +391,8 @@ clientRaise (Client * c, Window wsibling)
         return;
     }
 
+    tabbingRaise (c, wsibling);
+
     /* Search for the window that will be just on top of the raised window  */
     client_sibling = NULL;
     if (wsibling)
@@ -461,6 +466,8 @@ clientLower (Client * c, Window wsibling)
     {
         return;
     }
+
+    tabbingLower (c, wsibling);
 
     if (clientIsTransientOrModalForGroup (c))
     {

@@ -35,6 +35,7 @@
 #include "misc.h"
 #include "client.h"
 #include "placement.h"
+#include "tabbing.h"
 #include "transients.h"
 #include "workspaces.h"
 #include "frame.h"
@@ -964,7 +965,7 @@ clientFill (Client * c, int fill_type)
         return;
     }
 
-    if (!CLIENT_CAN_FILL_WINDOW (c))
+    if (!CLIENT_CAN_FILL_WINDOW (c) || tabbingIsDocked (c))
     {
         return;
     }

@@ -43,6 +43,7 @@
 #include "client.h"
 #include "frame.h"
 #include "stacking.h"
+#include "tabbing.h"
 #include "transients.h"
 #include "workspaces.h"
 #include "hints.h"
@@ -537,6 +538,8 @@ clientUpdateFocus (ScreenInfo *screen_info, Client * c, unsigned short flags)
         frameQueueDraw (c, FALSE);
         clientUpdateOpacity (c);
     }
+    /* the splitters of the focused dock are drawn as active */
+    tabbingUpdateVisibility (screen_info);
     clientSetNetActiveWindow (screen_info, c, 0);
     pending_focus = NULL;
 }

@@ -56,6 +56,8 @@ xfwm4_SOURCES =								\
 	stacking.h							\
 	startup_notification.c						\
 	startup_notification.h						\
+	tabbing.c							\
+	tabbing.h							\
 	tabwin.c							\
 	tabwin.h							\
 	terminate.c							\

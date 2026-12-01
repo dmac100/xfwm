@@ -38,6 +38,7 @@
 #include "focus.h"
 #include "frame.h"
 #include "compositor.h"
+#include "tabbing.h"
 
 typedef struct
 {
@@ -177,6 +178,134 @@ frameDrawTitleText (ScreenInfo * screen_info, cairo_t * cr, PangoLayout * layout
     }
     gdk_cairo_set_source_rgba (cr, &screen_info->title_colors[state]);
     pango_cairo_show_layout (cr, layout);
+}
+
+static void
+frameShadeRect (cairo_t * cr, int x, int y, int w, int h, double gray, double alpha)
+{
+    cairo_set_source_rgba (cr, gray, gray, gray, alpha);
+    cairo_rectangle (cr, x, y, w, h);
+    cairo_fill (cr);
+}
+
+/*
+ * The titlebar of a panel with several windows: a tab for each between "left" and
+ * "right", made from the theme's own title pixmaps. The tab of the shown window is
+ * drawn like a title, the others like the title of an unfocused window.
+ */
+static void
+frameDrawTabs (Client * c, cairo_t * cr, cairo_surface_t * surface, PangoLayout * layout,
+               int state, int left, int right, int width, int top_height, int title_y,
+               xfwmPixmap * title_pm, xfwmPixmap * top_pm)
+{
+    ScreenInfo *screen_info = c->screen_info;
+    gboolean stretched = !xfwmPixmapNone (&screen_info->sides_stretch[SIDE_TOP][state]);
+    int height = frameDecorationTop (screen_info);
+    int offset = frameCornerWidth (c, CORNER_TOP_LEFT, state);
+    cairo_surface_t *top_surface;
+    cairo_t *top_cr;
+    GList *l;
+    int count, i;
+
+    left = CLAMP (left, 0, width);
+    right = CLAMP (right, left, width);
+    c->tab_node->tab_x0 = left + offset;
+    c->tab_node->tab_x1 = right + offset;
+    count = g_list_length (c->tab_node->clients);
+
+    cairo_surface_flush (surface);
+    if (stretched)
+    {
+        xfwmPixmapFill (&screen_info->sides_stretch[SIDE_TOP][state], top_pm, 0, 0, width, top_height, TRUE, FALSE);
+        xfwmPixmapFill (&screen_info->sides_stretch[SIDE_TOP][state], title_pm, 0, 0, width, height, TRUE, FALSE);
+    }
+    else
+    {
+        if (left > 0)
+        {
+            frameFillTitlePixmap (c, state, TITLE_1, 0, left, top_height, title_pm, top_pm);
+        }
+        if (width > right)
+        {
+            frameFillTitlePixmap (c, state, TITLE_5, right, width - right, top_height, title_pm, top_pm);
+        }
+        for (i = 0, l = c->tab_node->clients; l; i++, l = l->next)
+        {
+            int x0 = left + (right - left) * i / count;
+            int x1 = left + (right - left) * (i + 1) / count;
+
+            if (x1 > x0)
+            {
+                frameFillTitlePixmap (c, l->data == c ? state : INACTIVE, TITLE_3, x0, x1 - x0,
+                                      top_height, title_pm, top_pm);
+            }
+        }
+    }
+    cairo_surface_mark_dirty (surface);
+
+    /* the strip above the titlebar is a window of its own, and is shaded alike */
+    top_surface = xfwmPixmapCreateSurface (top_pm, FALSE);
+    top_cr = cairo_create (top_surface);
+
+    pango_layout_set_ellipsize (layout, PANGO_ELLIPSIZE_END);
+    pango_layout_set_alignment (layout, PANGO_ALIGN_CENTER);
+
+    for (i = 0, l = c->tab_node->clients; l; i++, l = l->next)
+    {
+        Client *tab = l->data;
+        int x0 = left + (right - left) * i / count;
+        int x1 = left + (right - left) * (i + 1) / count;
+        int tab_state = (tab == c || stretched) ? state : INACTIVE;
+        int shown_width = x1 - x0 - 12;
+        gboolean attention;
+        gchar *label;
+
+        if (x1 - x0 < 2)
+        {
+            continue;
+        }
+        if (tab != c)
+        {
+            /* set back, which also tells tabs apart in themes that draw both states alike */
+            frameShadeRect (cr, x0, 0, x1 - x0, height, 0.0, 0.22);
+            frameShadeRect (top_cr, x0, 0, x1 - x0, top_height, 0.0, 0.22);
+        }
+        else
+        {
+            /* underlined in the color of the theme's title text */
+            GdkRGBA ink = screen_info->title_colors[state];
+
+            gdk_cairo_set_source_rgba (cr, &ink);
+            cairo_rectangle (cr, x0 + 3, height - 3, x1 - x0 - 6, 2);
+            cairo_fill (cr);
+        }
+        /* a groove between tabs */
+        if (i > 0)
+        {
+            frameShadeRect (cr, x0 - 1, 2, 1, height - 4, 0.0, 0.5);
+            frameShadeRect (cr, x0, 2, 1, height - 4, 1.0, 0.3);
+        }
+        if (shown_width < 4)
+        {
+            continue;
+        }
+
+        attention = (tab != c) && (FLAG_TEST (tab->flags, CLIENT_FLAG_DEMANDS_ATTENTION) ||
+                                   FLAG_TEST (tab->wm_flags, WM_FLAG_URGENT));
+        label = g_strconcat (attention ? "\342\200\242 " : "", tab->name, NULL);
+        pango_layout_set_text (layout, label, -1);
+        pango_layout_set_width (layout, shown_width * PANGO_SCALE);
+        g_free (label);
+
+        cairo_save (cr);
+        cairo_rectangle (cr, x0 + 4, 0, x1 - x0 - 8, height);
+        cairo_clip (cr);
+        frameDrawTitleText (screen_info, cr, layout, tab_state, x0 + 6, title_y);
+        cairo_restore (cr);
+    }
+
+    cairo_destroy (top_cr);
+    cairo_surface_destroy (top_surface);
 }
 
 static void
@@ -338,7 +467,12 @@ frameCreateTitlePixmap (Client * c, int state, int left, int right, xfwmPixmap *
     surface = xfwmPixmapCreateSurface (title_pm, FALSE);
     cr = cairo_create (surface);
 
-    if (!xfwmPixmapNone (&screen_info->sides_stretch[SIDE_TOP][state]))
+    if (tabbingIsTabbed (c))
+    {
+        frameDrawTabs (c, cr, surface, layout, state, left, right, width, top_height, title_y,
+                       title_pm, top_pm);
+    }
+    else if (!xfwmPixmapNone (&screen_info->sides_stretch[SIDE_TOP][state]))
     {
         xfwmPixmapFill (&screen_info->sides_stretch[SIDE_TOP][state], top_pm, x, 0, width, top_height, TRUE, FALSE);
         xfwmPixmapFill (&screen_info->sides_stretch[SIDE_TOP][state], title_pm, x, 0, width, frameDecorationTop (screen_info), TRUE, FALSE);

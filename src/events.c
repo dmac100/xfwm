@@ -55,6 +55,7 @@
 #include "cycle.h"
 #include "placement.h"
 #include "stacking.h"
+#include "tabbing.h"
 #include "transients.h"
 #include "focus.h"
 #include "netwm.h"
@@ -770,7 +771,13 @@ titleButton (Client *c, guint state, XfwmEventButton *event)
     /* Get Screen data from the client itself */
     screen_info = c->screen_info;
 
-    if (event->button == Button1)
+    if (tabbingIsTabbed (c) && (event->button == Button4 || event->button == Button5) &&
+        !(state && state == screen_info->params->easy_click))
+    {
+        /* the mouse wheel goes through the tabs */
+        tabbingCycle (c, event->button == Button4 ? -1 : 1, event->time);
+    }
+    else if (event->button == Button1)
     {
         button1Action (c, event);
     }
@@ -911,6 +918,31 @@ handleButtonPress (DisplayInfo *display_info, XfwmEventButton *event)
         win = event->subwindow;
         screen_info = c->screen_info;
 
+        if (win == MYWINDOW_XWINDOW (c->title) || win == MYWINDOW_XWINDOW (c->sides[SIDE_TOP]))
+        {
+            if ((event->button == Button1) && (state == ControlMask))
+            {
+                /* Ctrl + drag takes a window, or a tab, to another place */
+                tabbingDrag (tabbingTabAt (c, event->x_root - frameX (c)), event);
+                XAllowEvents (display_info->dpy, SyncPointer, CurrentTime);
+                return EVENT_FILTER_REMOVE;
+            }
+        }
+        if (win == MYWINDOW_XWINDOW (c->title) && (event->button == Button1 || event->button == Button3))
+        {
+            Client *tab = tabbingTabAt (c, event->x_root - frameX (c));
+
+            if (tab != c)
+            {
+                /* the press goes on as one on the titlebar of the tab it chose */
+                tabbingMakeCurrent (tab);
+                c = tab;
+                clientSetFocus (screen_info, c, event->time, NO_FOCUS_FLAG);
+                clientRaise (c, None);
+                win = MYWINDOW_XWINDOW (c->title);
+            }
+        }
+
         if ((event->button == Button1) && (state) && (state == screen_info->params->easy_click))
         {
             button1Action (c, event);
@@ -1050,6 +1082,10 @@ handleButtonPress (DisplayInfo *display_info, XfwmEventButton *event)
             }
         }
     }
+    else if (tabbingSplitterButtonPress (display_info, event))
+    {
+        TRACE ("splitter");
+    }
     else
     {
         /*
@@ -1119,6 +1155,7 @@ handleDestroyNotify (DisplayInfo *display_info, XDestroyWindowEvent * ev)
     if (c)
     {
         TRACE ("client \"%s\" (0x%lx)", c->name, c->window);
+        tabbingClientLeaving (c);
         list_of_windows = clientListTransientOrModal (c);
         clientPassFocus (c->screen_info, c, list_of_windows);
         clientUnframe (c, FALSE);
@@ -1250,6 +1287,7 @@ handleUnmapNotify (DisplayInfo *display_info, XUnmapEvent * ev)
             if (!FLAG_TEST (c->xfwm_flags, XFWM_FLAG_VISIBLE))
             {
                 TRACE ("ICCCM UnmapNotify for \"%s\"", c->name);
+                tabbingClientLeaving (c);
                 list_of_windows = clientListTransientOrModal (c);
                 clientPassFocus (screen_info, c, list_of_windows);
                 clientUnframe (c, FALSE);
@@ -1266,6 +1304,7 @@ handleUnmapNotify (DisplayInfo *display_info, XUnmapEvent * ev)
         else
         {
             TRACE ("unmapping \"%s\" as ignore_unmap is %i", c->name, c->ignore_unmap);
+            tabbingClientLeaving (c);
             list_of_windows = clientListTransientOrModal (c);
             clientPassFocus (screen_info, c, list_of_windows);
             clientUnframe (c, FALSE);

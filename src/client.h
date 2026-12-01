@@ -333,6 +333,12 @@ struct _Client
     gint frame_extents[SIDE_COUNT];
     tilePositionType tile_mode;
 
+    /* the panel of tabs the window is in, if it is docked with others */
+    struct _TabNode *tab_node;
+    /* the size it goes back to when it leaves */
+    gint float_width;
+    gint float_height;
+
     /* Termination dialog */
     gint dialog_pid;
     gint dialog_fd;
@@ -431,6 +437,8 @@ void                     clientKill                             (Client *);
 void                     clientTerminate                        (Client *);
 void                     clientEnterContextMenuState            (Client *);
 void                     clientSetLayer                         (Client *,
+                                                                 guint);
+void                     clientSetWorkspaceSingle               (Client *,
                                                                  guint);
 void                     clientSetWorkspace                     (Client *,
                                                                  guint,

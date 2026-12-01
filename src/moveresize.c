@@ -52,6 +52,7 @@
 #include "wireframe.h"
 #include "workspaces.h"
 #include "xsync.h"
+#include "tabbing.h"
 
 #define MOVERESIZE_POINTER_EVENT_MASK \
     PointerMotionMask | \
@@ -387,7 +388,7 @@ clientFindClosestEdgeX (Client *c, int edge_pos)
 
     for (c2 = screen_info->clients, i = 0; i < screen_info->client_count; c2 = c2->next, i++)
     {
-        if (FLAG_TEST (c2->xfwm_flags, XFWM_FLAG_VISIBLE)  && (c2 != c) &&
+        if (FLAG_TEST (c2->xfwm_flags, XFWM_FLAG_VISIBLE)  && (c2 != c) && !tabbingSameDock (c, c2) &&
             (((screen_info->params->snap_to_windows) && (c2->win_layer == c->win_layer))
              || ((screen_info->params->snap_to_border)
                   && FLAG_TEST (c2->flags, CLIENT_FLAG_HAS_STRUT)
@@ -434,7 +435,7 @@ clientFindClosestEdgeY (Client *c, int edge_pos)
 
     for (c2 = screen_info->clients, i = 0; i < screen_info->client_count; c2 = c2->next, i++)
     {
-        if (FLAG_TEST (c2->xfwm_flags, XFWM_FLAG_VISIBLE)  && (c2 != c) &&
+        if (FLAG_TEST (c2->xfwm_flags, XFWM_FLAG_VISIBLE)  && (c2 != c) && !tabbingSameDock (c, c2) &&
             (((screen_info->params->snap_to_windows) && (c2->win_layer == c->win_layer))
              || ((screen_info->params->snap_to_border)
                   && FLAG_TEST (c2->flags, CLIENT_FLAG_HAS_STRUT)
@@ -547,7 +548,7 @@ clientSnapPosition (Client * c, int prev_x, int prev_y)
 
     for (c2 = screen_info->clients, i = 0; i < screen_info->client_count; c2 = c2->next, i++)
     {
-        if (FLAG_TEST (c2->xfwm_flags, XFWM_FLAG_VISIBLE)  && (c2 != c) &&
+        if (FLAG_TEST (c2->xfwm_flags, XFWM_FLAG_VISIBLE)  && (c2 != c) && !tabbingSameDock (c, c2) &&
             (((screen_info->params->snap_to_windows) && (c2->win_layer == c->win_layer))
              || ((screen_info->params->snap_to_border)
                   && FLAG_TEST (c2->flags, CLIENT_FLAG_HAS_STRUT)
@@ -1246,6 +1247,8 @@ clientMove (Client * c, XfwmEventButton *event)
     FLAG_UNSET (c->xfwm_flags, XFWM_FLAG_SAVED_POS);
 
     FLAG_SET (c->xfwm_flags, XFWM_FLAG_MOVING_RESIZING);
+    /* a dock moves along with any of its windows */
+    tabbingBeginUserOp (c, 0);
     TRACE ("entering move loop");
     eventFilterPush (display_info->xfilter, clientMoveEventFilter, &passdata);
     gtk_main ();
@@ -1288,6 +1291,7 @@ clientMove (Client * c, XfwmEventButton *event)
     }
 
 move_cleanup:
+    tabbingEndUserOp ();
     /* Put back the sidewalks as they ought to be */
     placeSidewalks (screen_info, screen_info->params->wrap_workspaces);
 
@@ -1677,6 +1681,33 @@ clientResizeEventFilter (XfwmEvent *event, gpointer data)
     return status;
 }
 
+/* the edges of the frame that dragging a resize handle moves */
+static guint
+clientHandleEdges (int handle)
+{
+    switch (handle)
+    {
+        case CORNER_TOP_LEFT:
+            return TAB_EDGE_TOP | TAB_EDGE_LEFT;
+        case CORNER_TOP_RIGHT:
+            return TAB_EDGE_TOP | TAB_EDGE_RIGHT;
+        case CORNER_BOTTOM_LEFT:
+            return TAB_EDGE_BOTTOM | TAB_EDGE_LEFT;
+        case CORNER_BOTTOM_RIGHT:
+            return TAB_EDGE_BOTTOM | TAB_EDGE_RIGHT;
+        case CORNER_COUNT + SIDE_LEFT:
+            return TAB_EDGE_LEFT;
+        case CORNER_COUNT + SIDE_RIGHT:
+            return TAB_EDGE_RIGHT;
+        case CORNER_COUNT + SIDE_TOP:
+            return TAB_EDGE_TOP;
+        case CORNER_COUNT + SIDE_BOTTOM:
+            return TAB_EDGE_BOTTOM;
+        default:
+            return TAB_EDGE_LEFT | TAB_EDGE_RIGHT | TAB_EDGE_TOP | TAB_EDGE_BOTTOM;
+    }
+}
+
 void
 clientResize (Client * c, int handle, XfwmEventButton *event)
 {
@@ -1797,6 +1828,9 @@ clientResize (Client * c, int handle, XfwmEventButton *event)
     FLAG_UNSET (c->xfwm_flags, XFWM_FLAG_SAVED_POS);
 
     FLAG_SET (c->xfwm_flags, XFWM_FLAG_MOVING_RESIZING);
+    /* only the edges being dragged resize the dock, or move its splitters */
+    tabbingBeginUserOp (c, passdata.use_keys ? (TAB_EDGE_LEFT | TAB_EDGE_RIGHT | TAB_EDGE_TOP | TAB_EDGE_BOTTOM)
+                                             : clientHandleEdges (handle));
     TRACE ("entering resize loop");
     eventFilterPush (display_info->xfilter, clientResizeEventFilter, &passdata);
     gtk_main ();
@@ -1845,6 +1879,7 @@ clientResize (Client * c, int handle, XfwmEventButton *event)
     }
 
 resize_cleanup:
+    tabbingEndUserOp ();
     if (passdata.poswin)
     {
         poswinDestroy (passdata.poswin);
