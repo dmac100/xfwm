@@ -714,7 +714,7 @@ edgeGetPart (Client *c, XfwmEventButton *event)
     return part;
 }
 static void
-button1Action (Client *c, XfwmEventButton *event)
+button1Action (Client *c, XfwmEventButton *event, gboolean chose_tab)
 {
     ScreenInfo *screen_info;
     XfwmButtonClickType tclick;
@@ -732,7 +732,8 @@ button1Action (Client *c, XfwmEventButton *event)
     tclick = typeOfClick (screen_info, c->window, event, TRUE);
     if (tclick == XFWM_BUTTON_CLICK)
     {
-        if (clientIsTopMost (c))
+        /* a click that chose a tab brings it forward, it never lowers */
+        if (!chose_tab && clientIsTopMost (c))
         {
             clientLower (c, None);
         }
@@ -774,7 +775,7 @@ button1Action (Client *c, XfwmEventButton *event)
 }
 
 static void
-titleButton (Client *c, guint state, XfwmEventButton *event)
+titleButton (Client *c, guint state, XfwmEventButton *event, gboolean chose_tab)
 {
     ScreenInfo *screen_info;
 
@@ -792,7 +793,7 @@ titleButton (Client *c, guint state, XfwmEventButton *event)
     }
     else if (event->button == Button1)
     {
-        button1Action (c, event);
+        button1Action (c, event, chose_tab);
     }
     else if (event->button == Button2)
     {
@@ -919,10 +920,12 @@ handleButtonPress (DisplayInfo *display_info, XfwmEventButton *event)
     Window win;
     guint state, part;
     gboolean replay;
+    gboolean chose_tab;
 
     TRACE ("entering");
 
     replay = FALSE;
+    chose_tab = FALSE;
     c = myDisplayGetClientFromWindow (display_info, event->meta.window,
                                       SEARCH_FRAME | SEARCH_WINDOW);
     if (c)
@@ -951,14 +954,22 @@ handleButtonPress (DisplayInfo *display_info, XfwmEventButton *event)
                 tabbingMakeCurrent (tab);
                 c = tab;
                 clientSetFocus (screen_info, c, event->time, NO_FOCUS_FLAG);
-                clientRaise (c, None);
+                if (event->button == Button1)
+                {
+                    /* as for any titlebar press, the release decides about raising */
+                    chose_tab = TRUE;
+                }
+                else
+                {
+                    clientRaise (c, None);
+                }
                 win = MYWINDOW_XWINDOW (c->title);
             }
         }
 
         if ((event->button == Button1) && (state) && (state == screen_info->params->easy_click))
         {
-            button1Action (c, event);
+            button1Action (c, event, FALSE);
         }
         else if ((event->button == Button2) && (state) && (state == screen_info->params->easy_click))
         {
@@ -1008,7 +1019,7 @@ handleButtonPress (DisplayInfo *display_info, XfwmEventButton *event)
         }
         else if (win == MYWINDOW_XWINDOW (c->title))
         {
-            titleButton (c, state, event);
+            titleButton (c, state, event, chose_tab);
         }
         else if (win == MYWINDOW_XWINDOW (c->buttons[MENU_BUTTON]))
         {

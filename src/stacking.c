@@ -159,7 +159,9 @@ clientIsTopMost (Client *c)
         while (l2)
         {
             c2 = (Client *) l2->data;
-            if (FLAG_TEST (c2->xfwm_flags, XFWM_FLAG_VISIBLE) && (c2->win_layer == c->win_layer))
+            /* the panels of a dock count as one window */
+            if (FLAG_TEST (c2->xfwm_flags, XFWM_FLAG_VISIBLE) && (c2->win_layer == c->win_layer) &&
+                !tabbingSameDock (c, c2))
             {
                 return FALSE;
             }
