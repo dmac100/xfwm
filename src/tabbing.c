@@ -660,22 +660,62 @@ tabbingApply (TabDock *dock, gboolean redraw)
 
 /* ------------------------------------------------------------------ tabs */
 
+/*
+ * A tab behind the shown one is not unmapped: an unmapped window loses its contents,
+ * and showing it again would flash an empty window until the application has
+ * repainted. It stays mapped right under the shown tab instead, invisible (fully
+ * transparent when compositing, and covered otherwise), and is "not visible" as far
+ * as the rest of the window manager goes.
+ */
 static void
 hideClient (Client *c)
 {
-    DisplayInfo *display_info = c->screen_info->display_info;
-
     if (!FLAG_TEST (c->xfwm_flags, XFWM_FLAG_VISIBLE))
     {
         return;
     }
     FLAG_UNSET (c->xfwm_flags, XFWM_FLAG_VISIBLE);
-    c->ignore_unmap++;
-    myDisplayErrorTrapPush (display_info);
-    XUnmapWindow (display_info->dpy, c->frame);
-    XUnmapWindow (display_info->dpy, c->window);
-    myDisplayErrorTrapPopIgnored (display_info);
+    FLAG_SET (c->xfwm_flags, XFWM_FLAG_TAB_MAPPED);
+    clientSetOpacity (c, c->opacity, OPACITY_TAB, OPACITY_TAB);
     clientSetNetState (c);
+}
+
+/* keeps the hidden tabs of every panel directly beneath the shown one */
+void
+tabbingKeepTabsTogether (ScreenInfo *screen_info)
+{
+    GList *d, *p, *l, *panels;
+
+    for (d = docks; d; d = d->next)
+    {
+        TabDock *dock = d->data;
+
+        if (dock->screen_info != screen_info)
+        {
+            continue;
+        }
+        panels = NULL;
+        nodePanels (dock->root, &panels);
+        for (p = panels; p; p = p->next)
+        {
+            TabNode *panel = p->data;
+
+            for (l = panel->clients; l; l = l->next)
+            {
+                Client *tab = l->data;
+                GList *current;
+
+                if (tab == panel->current || !FLAG_TEST (tab->xfwm_flags, XFWM_FLAG_TAB_MAPPED))
+                {
+                    continue;
+                }
+                screen_info->windows_stack = g_list_remove (screen_info->windows_stack, tab);
+                current = g_list_find (screen_info->windows_stack, panel->current);
+                screen_info->windows_stack = g_list_insert_before (screen_info->windows_stack, current, tab);
+            }
+        }
+        g_list_free (panels);
+    }
 }
 
 /* moves "c" to just above "below" in the stack, without raising it any further */
@@ -714,7 +754,8 @@ tabbingMakeCurrent (Client *c)
     placeClient (c, panel->rect, TRUE);
     if (FLAG_TEST (old->xfwm_flags, XFWM_FLAG_VISIBLE))
     {
-        /* show the new one before hiding the old one, so nothing shines through */
+        /* with the right tabs drawn, bring the new one in front of the old one */
+        frameDraw (c, TRUE);
         stackAbove (c, old);
         clientShow (c, FALSE);
         if (old == clientGetFocus () || old == clientGetFocusOrPending ())

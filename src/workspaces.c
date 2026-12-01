@@ -337,7 +337,7 @@ workspaceSwitch (ScreenInfo *screen_info, gint new_ws, Client * c2, gboolean upd
                 FLAG_SET (previous->xfwm_flags, XFWM_FLAG_FOCUS);
                 clientSetFocus (screen_info, NULL, timestamp, FOCUS_IGNORE_MODAL);
             }
-            if (FLAG_TEST (c->xfwm_flags, XFWM_FLAG_VISIBLE) && !FLAG_TEST (c->flags, CLIENT_FLAG_STICKY))
+            if (FLAG_TEST (c->xfwm_flags, XFWM_FLAG_VISIBLE | XFWM_FLAG_TAB_MAPPED) && !FLAG_TEST (c->flags, CLIENT_FLAG_STICKY))
             {
                 if (!clientIsTransientOrModal (c) || !clientTransientOrModalHasAncestor (c, new_ws))
                 {

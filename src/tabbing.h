@@ -114,6 +114,7 @@ void                     tabbingRemoveClient                    (Client *);
 void                     tabbingShutdown                        (ScreenInfo *);
 
 /* stacking, visibility and decorations */
+void                     tabbingKeepTabsTogether                (ScreenInfo *);
 void                     tabbingRestack                         (ScreenInfo *);
 void                     tabbingUpdateVisibility                (ScreenInfo *);
 void                     tabbingRedraw                          (Client *);

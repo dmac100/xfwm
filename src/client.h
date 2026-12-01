@@ -140,6 +140,8 @@
 #define XFWM_FLAG_MOVING_RESIZING       (1L<<21)
 #define XFWM_FLAG_NEEDS_REDRAW          (1L<<22)
 #define XFWM_FLAG_OPACITY_LOCKED        (1L<<23)
+/* mapped, but not visible: a tab behind the one that is shown (see tabbing.c) */
+#define XFWM_FLAG_TAB_MAPPED            (1L<<24)
 
 #define CLIENT_FLAG_HAS_STRUT           (1L<<0)
 #define CLIENT_FLAG_HAS_STRUT_PARTIAL   (1L<<1)
@@ -210,6 +212,7 @@
 #define OPACITY_MOVE                    (1<<0)
 #define OPACITY_RESIZE                  (1<<1)
 #define OPACITY_INACTIVE                (1<<2)
+#define OPACITY_TAB                     (1<<3)
 
 /* Convenient macros */
 #define FLAG_TEST(flag,bits)                   ((flag) & (bits))

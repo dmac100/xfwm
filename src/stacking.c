@@ -51,6 +51,7 @@ clientApplyStackList (ScreenInfo *screen_info)
     gint i;
 
     DBG ("applying stack list");
+    tabbingKeepTabsTogether (screen_info);
     nwindows = g_list_length (screen_info->windows_stack);
 
     i = 0;

@@ -2397,11 +2397,21 @@ clientShowSingle (Client *c, gboolean deiconify)
     screen_info = c->screen_info;
     display_info = screen_info->display_info;
 
-    if (((c->win_workspace == screen_info->current_ws) || FLAG_TEST (c->flags, CLIENT_FLAG_STICKY))
-        && !tabbingIsHidden (c))
+    if ((c->win_workspace == screen_info->current_ws) || FLAG_TEST (c->flags, CLIENT_FLAG_STICKY))
     {
         TRACE ("showing client \"%s\" (0x%lx)", c->name, c->window);
-        FLAG_SET (c->xfwm_flags, XFWM_FLAG_VISIBLE);
+        if (tabbingIsHidden (c))
+        {
+            /* behind another tab: mapped, but not seen, and not visible to the rest of the window manager */
+            FLAG_SET (c->xfwm_flags, XFWM_FLAG_TAB_MAPPED);
+            clientSetOpacity (c, c->opacity, OPACITY_TAB, OPACITY_TAB);
+        }
+        else
+        {
+            FLAG_SET (c->xfwm_flags, XFWM_FLAG_VISIBLE);
+            FLAG_UNSET (c->xfwm_flags, XFWM_FLAG_TAB_MAPPED);
+            clientSetOpacity (c, c->opacity, OPACITY_TAB, 0);
+        }
         myDisplayErrorTrapPush (display_info);
         XMapWindow (display_info->dpy, c->frame);
         if (!FLAG_TEST (c->flags, CLIENT_FLAG_SHADED))
@@ -2477,6 +2487,12 @@ clientWithdrawSingle (Client *c, GList *exclude_list, gboolean iconify)
         c->ignore_unmap++;
         /* Adjust to urgency state as the window is not visible */
         clientUpdateUrgency (c);
+    }
+    else if (FLAG_TEST (c->xfwm_flags, XFWM_FLAG_TAB_MAPPED))
+    {
+        /* a tab that was mapped behind another one */
+        FLAG_UNSET (c->xfwm_flags, XFWM_FLAG_TAB_MAPPED);
+        c->ignore_unmap++;
     }
 
     myDisplayErrorTrapPush (display_info);
@@ -4011,6 +4027,12 @@ clientSetOpacity (Client *c, guint32 opacity, guint32 clear, guint32 xor)
         }
 
         applied = (guint32) (((long long) applied * multiplier / divisor) & G_MAXUINT32);
+    }
+
+    if (FLAG_TEST (c->opacity_flags, OPACITY_TAB))
+    {
+        /* a tab behind another one stays mapped, so that showing it needs no repaint */
+        applied = 0;
     }
 
     if (applied != c->opacity_applied)
