@@ -613,7 +613,6 @@ edgeButton (Client *c, int part, XfwmEventButton *event)
             {
                 clientSetFocus (screen_info, c, event->time, NO_FOCUS_FLAG);
             }
-            clientRaise (c, None);
         }
         tclick = typeOfClick (screen_info, c->window, event, TRUE);
         if (tclick == XFWM_BUTTON_DOUBLE_CLICK)
@@ -636,6 +635,10 @@ edgeButton (Client *c, int part, XfwmEventButton *event)
         else if (tclick == XFWM_BUTTON_DRAG)
         {
             clientResize (c, part, event);
+        }
+        else if (event->button == Button3 && tclick == XFWM_BUTTON_CLICK)
+        {
+            clientLower (c, None);
         }
     }
 }
@@ -725,9 +728,19 @@ button1Action (Client *c, XfwmEventButton *event)
     {
         clientSetFocus (screen_info, c, event->time, NO_FOCUS_FLAG);
     }
-    clientRaise (c, None);
 
     tclick = typeOfClick (screen_info, c->window, event, TRUE);
+    if (tclick == XFWM_BUTTON_CLICK)
+    {
+        if (clientIsTopMost (c))
+        {
+            clientLower (c, None);
+        }
+        else
+        {
+            clientRaise (c, None);
+        }
+    }
     if ((tclick == XFWM_BUTTON_DRAG) || (tclick == XFWM_BUTTON_CLICK_AND_DRAG))
     {
         clientMove (c, event);
@@ -953,7 +966,7 @@ handleButtonPress (DisplayInfo *display_info, XfwmEventButton *event)
         }
         else if ((event->button == Button3) && (state) && (state == screen_info->params->easy_click))
         {
-            part = edgeGetPart (c, event);
+            part = CORNER_BOTTOM_RIGHT;
             edgeButton (c, part, event);
         }
 #ifdef HAVE_COMPOSITOR
