@@ -1175,166 +1175,72 @@ tabbingEndUserOp (void)
 }
 
 /*
- * The split whose splitter forms one edge of a panel: the nearest one in that
- * direction with the panel on the other side. NULL for an edge of the dock.
+ * Resizes a dock so that the given edges of a panel end up where "wanted" has them.
+ * The whole dock is scaled and every split keeps its ratio, so all the panels
+ * change in proportion; the opposite edges of the dock stay where they are.
  */
-static TabNode *
-edgeSplit (TabNode *panel, guint edge)
-{
-    gboolean side_by_side = (edge & (TAB_EDGE_LEFT | TAB_EDGE_RIGHT)) != 0;
-    /* a left or top edge belongs to a split that has the panel in its second half */
-    int half = (edge & (TAB_EDGE_LEFT | TAB_EDGE_TOP)) ? 1 : 0;
-    TabNode *node;
-
-    for (node = panel; node->parent; node = node->parent)
-    {
-        if (node->parent->side_by_side == side_by_side && node->parent->child[half] == node)
-        {
-            return node->parent;
-        }
-    }
-
-    return NULL;
-}
-
-/*
- * Lays out a node in a new area, leaving the splitters where they are on the
- * screen, as far as the minimum sizes allow.
- */
-static void
-nodeLayoutKeepingSplitters (TabNode *node, GdkRectangle rect)
-{
-    GdkRectangle first, second;
-    gint position, available, size;
-
-    node->rect = rect;
-    if (nodeIsPanel (node))
-    {
-        return;
-    }
-
-    position = node->side_by_side ? node->splitter_rect.x : node->splitter_rect.y;
-    available = (node->side_by_side ? rect.width : rect.height) - SPLITTER_SIZE;
-    if (available > 0)
-    {
-        node->ratio = CLAMP ((gdouble) (position - (node->side_by_side ? rect.x : rect.y)) / available,
-                             0.0, 1.0);
-        node->ratio = (gdouble) nodeFirstSize (node, available) / available;
-    }
-
-    first = second = node->splitter_rect = rect;
-    if (node->side_by_side)
-    {
-        size = nodeFirstSize (node, available);
-        first.width = size;
-        node->splitter_rect.x = rect.x + size;
-        node->splitter_rect.width = SPLITTER_SIZE;
-        second.x = rect.x + size + SPLITTER_SIZE;
-        second.width = MAX (available - size, 1);
-    }
-    else
-    {
-        size = nodeFirstSize (node, available);
-        first.height = size;
-        node->splitter_rect.y = rect.y + size;
-        node->splitter_rect.height = SPLITTER_SIZE;
-        second.y = rect.y + size + SPLITTER_SIZE;
-        second.height = MAX (available - size, 1);
-    }
-    nodeLayoutKeepingSplitters (node->child[0], first);
-    nodeLayoutKeepingSplitters (node->child[1], second);
-}
-
-/* resizes a dock so that the given edges of a panel end up where "wanted" has them */
 static void
 dockResizePanel (TabNode *panel, guint edges, GdkRectangle wanted)
 {
-    static const guint all[] = { TAB_EDGE_LEFT, TAB_EDGE_RIGHT, TAB_EDGE_TOP, TAB_EDGE_BOTTOM };
     TabDock *dock = panel->dock;
-    TabNode *splits[4];
-    gint depth[4];
     gint min_width, min_height;
-    guint i, pass;
+    guint pass;
 
     nodeMinSize (dock->root, &min_width, &min_height);
 
-    /* edges of the dock itself first */
-    for (i = 0; i < 4; i++)
+    /* the layout is not linear in the size of the dock, so home in on the wanted edges */
+    for (pass = 0; pass < 6; pass++)
     {
-        TabNode *node;
+        GdkRectangle old = dock->rect;
+        gdouble s;
 
-        splits[i] = (edges & all[i]) ? edgeSplit (panel, all[i]) : NULL;
-        depth[i] = 0;
-        for (node = splits[i]; node; node = node->parent)
+        if (edges & TAB_EDGE_LEFT)
         {
-            depth[i]++;
-        }
-        if (!(edges & all[i]) || splits[i])
-        {
-            continue;
-        }
-        if (all[i] == TAB_EDGE_LEFT)
-        {
-            gint x = MIN (wanted.x, dock->rect.x + dock->rect.width - min_width);
-            dock->rect.width += dock->rect.x - x;
-            dock->rect.x = x;
-        }
-        else if (all[i] == TAB_EDGE_RIGHT)
-        {
-            dock->rect.width = wanted.x + wanted.width - dock->rect.x;
-        }
-        else if (all[i] == TAB_EDGE_TOP)
-        {
-            gint y = MIN (wanted.y, dock->rect.y + dock->rect.height - min_height);
-            dock->rect.height += dock->rect.y - y;
-            dock->rect.y = y;
-        }
-        else
-        {
-            dock->rect.height = wanted.y + wanted.height - dock->rect.y;
-        }
-    }
-    dock->rect.width = MAX (dock->rect.width, min_width);
-    dock->rect.height = MAX (dock->rect.height, min_height);
-    /* only the panels along the dragged edge of the dock change size */
-    nodeLayoutKeepingSplitters (dock->root, dock->rect);
+            gint right = dock->rect.x + dock->rect.width;
 
-    /* then the splitters, outer ones first as the inner ones depend on them */
-    for (pass = 1; pass <= 64; pass++)
-    {
-        for (i = 0; i < 4; i++)
+            if (right > panel->rect.x)
+            {
+                s = (gdouble) (right - wanted.x) / (right - panel->rect.x);
+                dock->rect.width = MAX ((gint) (dock->rect.width * s + 0.5), min_width);
+                dock->rect.x = right - dock->rect.width;
+            }
+        }
+        else if (edges & TAB_EDGE_RIGHT)
         {
-            TabNode *split = splits[i];
-            gint available, first;
+            gint edge = panel->rect.x + panel->rect.width - dock->rect.x;
 
-            if (!split || depth[i] != (gint) pass)
+            if (edge > 0)
             {
-                continue;
+                s = (gdouble) (wanted.x + wanted.width - dock->rect.x) / edge;
+                dock->rect.width = MAX ((gint) (dock->rect.width * s + 0.5), min_width);
             }
-            if (all[i] == TAB_EDGE_LEFT)
+        }
+        if (edges & TAB_EDGE_TOP)
+        {
+            gint bottom = dock->rect.y + dock->rect.height;
+
+            if (bottom > panel->rect.y)
             {
-                first = wanted.x - SPLITTER_SIZE - split->rect.x;
+                s = (gdouble) (bottom - wanted.y) / (bottom - panel->rect.y);
+                dock->rect.height = MAX ((gint) (dock->rect.height * s + 0.5), min_height);
+                dock->rect.y = bottom - dock->rect.height;
             }
-            else if (all[i] == TAB_EDGE_RIGHT)
+        }
+        else if (edges & TAB_EDGE_BOTTOM)
+        {
+            gint edge = panel->rect.y + panel->rect.height - dock->rect.y;
+
+            if (edge > 0)
             {
-                first = wanted.x + wanted.width - split->rect.x;
+                s = (gdouble) (wanted.y + wanted.height - dock->rect.y) / edge;
+                dock->rect.height = MAX ((gint) (dock->rect.height * s + 0.5), min_height);
             }
-            else if (all[i] == TAB_EDGE_TOP)
-            {
-                first = wanted.y - SPLITTER_SIZE - split->rect.y;
-            }
-            else
-            {
-                first = wanted.y + wanted.height - split->rect.y;
-            }
-            available = (split->side_by_side ? split->rect.width : split->rect.height) - SPLITTER_SIZE;
-            if (available > 0)
-            {
-                split->ratio = CLAMP ((gdouble) first / available, 0.0, 1.0);
-                /* keep the ratio within the minimum sizes, so it doesn't go on drifting */
-                split->ratio = (gdouble) nodeFirstSize (split, available) / available;
-                nodeLayout (dock->root, dock->rect);
-            }
+        }
+        nodeLayout (dock->root, dock->rect);
+        if (dock->rect.x == old.x && dock->rect.y == old.y &&
+            dock->rect.width == old.width && dock->rect.height == old.height)
+        {
+            break;
         }
     }
 }
