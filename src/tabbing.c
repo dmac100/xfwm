@@ -696,7 +696,24 @@ tabbingRestack (ScreenInfo *screen_info)
 }
 
 static void
-dockUpdateSplitters (TabDock *dock)
+splitterDrawIfNeeded (TabNode *node, gboolean force)
+{
+    Client *focus = clientGetFocus ();
+    gint state = (focus && focus->tab_node && focus->tab_node->dock == node->dock) ? ACTIVE : INACTIVE;
+
+    if (!force && node->drawn_width == node->splitter_rect.width &&
+        node->drawn_height == node->splitter_rect.height && node->drawn_state == state)
+    {
+        return;
+    }
+    node->drawn_width = node->splitter_rect.width;
+    node->drawn_height = node->splitter_rect.height;
+    node->drawn_state = state;
+    splitterDraw (node);
+}
+
+static void
+dockUpdateSplitters (TabDock *dock, gboolean redraw)
 {
     Display *dpy = myScreenGetXDisplay (dock->screen_info);
     GList *splits = NULL;
@@ -714,7 +731,7 @@ dockUpdateSplitters (TabDock *dock)
         {
             XMoveResizeWindow (dpy, node->splitter, node->splitter_rect.x, node->splitter_rect.y,
                                node->splitter_rect.width, node->splitter_rect.height);
-            splitterDraw (node);
+            splitterDrawIfNeeded (node, redraw);
             XMapWindow (dpy, node->splitter);
         }
         else
@@ -734,7 +751,7 @@ tabbingUpdateVisibility (ScreenInfo *screen_info)
     {
         if (((TabDock *) d->data)->screen_info == screen_info)
         {
-            dockUpdateSplitters (d->data);
+            dockUpdateSplitters (d->data, FALSE);
         }
     }
     tabbingRestack (screen_info);
@@ -763,6 +780,8 @@ tabbingApply (TabDock *dock, gboolean redraw)
     dock->rect.height = MAX (dock->rect.height, min_height);
     nodeLayout (dock->root, dock->rect);
 
+    /* so that the windows and splitters of the dock change together, without tearing */
+    myDisplayGrabServer (dock->screen_info->display_info);
     nodePanels (dock->root, &panels);
     for (l = panels; l; l = l->next)
     {
@@ -775,8 +794,9 @@ tabbingApply (TabDock *dock, gboolean redraw)
     }
     g_list_free (panels);
 
-    dockUpdateSplitters (dock);
+    dockUpdateSplitters (dock, redraw);
     tabbingRestack (dock->screen_info);
+    myDisplayUngrabServer (dock->screen_info->display_info);
 }
 
 /* ------------------------------------------------------------------ tabs */

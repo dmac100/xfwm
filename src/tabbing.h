@@ -46,6 +46,10 @@ struct _TabNode
     gdouble ratio;
     Window splitter;
     GdkRectangle splitter_rect;
+    /* what the splitter was last drawn for, so a move does not draw it again */
+    gint drawn_width;
+    gint drawn_height;
+    gint drawn_state;
     /* a panel's windows, in tab order, and the one that is shown */
     GList *clients;
     Client *current;
