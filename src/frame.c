@@ -627,6 +627,17 @@ getLetterFromButton (int i, Client * c)
     return chr;
 }
 
+/* of the windows split in a group, only the corner ones have the menu, hide and maximize buttons */
+static gboolean
+frameButtonAllowed (Client * c, int button, gboolean on_left)
+{
+    if (button != MENU_BUTTON && button != HIDE_BUTTON && button != MAXIMIZE_BUTTON)
+    {
+        return TRUE;
+    }
+    return tabbingShowsButton (c, on_left);
+}
+
 /*
  * A corner on the side of a splitter is not rounded: the column of the corner
  * next to the title or bottom is repeated across it, so the edge pixel runs across.
@@ -1158,6 +1169,10 @@ frameDrawWin (Client * c)
             {
                 break;
             }
+            else if (button >= 0 && !frameButtonAllowed (c, button, TRUE))
+            {
+                xfwmWindowHide (&c->buttons[button]);
+            }
             else if (button >= 0)
             {
                 if (x + screen_info->buttons[button][state].width + screen_info->params->button_spacing < right)
@@ -1192,6 +1207,10 @@ frameDrawWin (Client * c)
             if (button == TITLE_SEPARATOR)
             {
                 break;
+            }
+            else if (button >= 0 && !frameButtonAllowed (c, button, FALSE))
+            {
+                xfwmWindowHide (&c->buttons[button]);
             }
             else if (button >= 0)
             {
@@ -1779,7 +1798,7 @@ frameButtonX (Client * c, int button, int state)
     {
         check_button = getButtonFromLetter (screen_info->params->button_layout[i], c);
 
-        if (check_button < 0)
+        if (check_button < 0 || (check_button != TITLE_SEPARATOR && !frameButtonAllowed (c, check_button, TRUE)))
         {
             continue;
         }
@@ -1805,7 +1824,7 @@ frameButtonX (Client * c, int button, int state)
     {
         check_button = getButtonFromLetter (screen_info->params->button_layout[j], c);
 
-        if (check_button < 0)
+        if (check_button < 0 || (check_button != TITLE_SEPARATOR && !frameButtonAllowed (c, check_button, FALSE)))
         {
             continue;
         }

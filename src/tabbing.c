@@ -271,6 +271,32 @@ nodeSplitEdges (TabNode *split, const GdkRectangle *r)
     return edges | nodeSplitEdges (split->child[0], r) | nodeSplitEdges (split->child[1], r);
 }
 
+/*
+ * Whether the window shows the menu, hide and maximize buttons: of the windows of a
+ * group, the top left one has those on the left, and the top right one those on the right.
+ */
+gboolean
+tabbingShowsButton (Client *c, gboolean on_left)
+{
+    TabNode *panel = c->tab_node;
+    TabDock *dock;
+
+    if (panel == NULL)
+    {
+        return TRUE;
+    }
+    dock = panel->dock;
+    if (panel->rect.y > dock->rect.y)
+    {
+        return FALSE;
+    }
+    if (on_left)
+    {
+        return panel->rect.x <= dock->rect.x;
+    }
+    return panel->rect.x + panel->rect.width >= dock->rect.x + dock->rect.width;
+}
+
 /* the edges of the window's panel that touch a splitter */
 guint
 tabbingSplitEdges (Client *c)
