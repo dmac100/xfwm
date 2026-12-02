@@ -70,6 +70,9 @@ void                     xfwmPixmapCreate                       (ScreenInfo *,
 void                     xfwmPixmapInit                         (ScreenInfo *,
                                                                  xfwmPixmap *);
 void                     xfwmPixmapFree                         (xfwmPixmap *);
+#ifdef HAVE_RENDER
+void                     xfwmPixmapRefreshPict                  (xfwmPixmap *);
+#endif
 gboolean                 xfwmPixmapNone                         (xfwmPixmap *);
 void                     xfwmPixmapFillCustom                   (xfwmPixmap *,
                                                                  xfwmPixmap *,

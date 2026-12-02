@@ -627,6 +627,163 @@ getLetterFromButton (int i, Client * c)
     return chr;
 }
 
+/*
+ * A corner on the side of a splitter is not rounded: the column of the corner
+ * next to the title or bottom is repeated across it, so the edge pixel runs across.
+ */
+static gboolean
+frameSquareCorner (Client * c, int corner, int state, xfwmPixmap * out)
+{
+    ScreenInfo *screen_info = c->screen_info;
+    Display *dpy = myScreenGetXDisplay (screen_info);
+    xfwmPixmap *src;
+    guint edges;
+    gboolean left, top;
+    GC gc, mask_gc;
+    int x, col;
+
+    xfwmPixmapInit (screen_info, out);
+    edges = tabbingSplitEdges (c);
+    left = (corner == CORNER_TOP_LEFT || corner == CORNER_BOTTOM_LEFT);
+    top = (corner == CORNER_TOP_LEFT || corner == CORNER_TOP_RIGHT);
+    if (!(edges & ((top ? TAB_EDGE_TOP : TAB_EDGE_BOTTOM) | (left ? TAB_EDGE_LEFT : TAB_EDGE_RIGHT))))
+    {
+        return FALSE;
+    }
+    src = &screen_info->corners[corner][state];
+    if (!xfwmPixmapNone (&screen_info->corners_stretch[corner][state]))
+    {
+        src = &screen_info->corners_stretch[corner][state];
+    }
+    if (xfwmPixmapNone (src) || src->width < 2)
+    {
+        return FALSE;
+    }
+
+    xfwmPixmapCreate (screen_info, out, src->width, src->height);
+    gc = XCreateGC (dpy, out->pixmap, 0, NULL);
+    mask_gc = XCreateGC (dpy, out->mask, 0, NULL);
+    col = left ? src->width - 1 : 0;
+    for (x = 0; x < src->width; x++)
+    {
+        XCopyArea (dpy, src->pixmap, out->pixmap, gc, col, 0, 1, src->height, x, 0);
+        if (src->mask != None)
+        {
+            XCopyArea (dpy, src->mask, out->mask, mask_gc, col, 0, 1, src->height, x, 0);
+        }
+    }
+    if (src->mask == None)
+    {
+        XSetForeground (dpy, mask_gc, 1);
+        XFillRectangle (dpy, out->mask, mask_gc, 0, 0, src->width, src->height);
+    }
+
+    /* the outside edge of the window keeps its outline, as it has no splitter */
+    if (!(edges & (left ? TAB_EDGE_LEFT : TAB_EDGE_RIGHT)))
+    {
+        xfwmPixmap *side = &screen_info->sides_stretch[left ? SIDE_LEFT : SIDE_RIGHT][state];
+        XImage *image;
+
+        if (xfwmPixmapNone (side))
+        {
+            side = &screen_info->sides[left ? SIDE_LEFT : SIDE_RIGHT][state];
+        }
+        image = xfwmPixmapNone (side) ? NULL :
+            XGetImage (dpy, side->pixmap, left ? 0 : side->width - 1, side->height / 2, 1, 1, AllPlanes, ZPixmap);
+        if (image)
+        {
+            XSetForeground (dpy, gc, XGetPixel (image, 0, 0));
+            XFillRectangle (dpy, out->pixmap, gc, left ? 0 : src->width - 1, 0, 1, src->height);
+            XDestroyImage (image);
+        }
+        XSetForeground (dpy, mask_gc, 1);
+        XFillRectangle (dpy, out->mask, mask_gc, left ? 0 : src->width - 1, 0, 1, src->height);
+    }
+    XFreeGC (dpy, gc);
+    XFreeGC (dpy, mask_gc);
+#ifdef HAVE_RENDER
+    xfwmPixmapRefreshPict (out);
+#endif
+    return TRUE;
+}
+
+/* the outermost line of a side next to a splitter takes the look of the one inside it */
+static void
+frameFlattenEdge (Client * c, xfwmPixmap * pm, gboolean vertical_line, gboolean first, int state)
+{
+    Display *dpy = myScreenGetXDisplay (c->screen_info);
+    GC gc, mask_gc;
+    int w = pm->width, h = pm->height;
+
+    if (xfwmPixmapNone (pm))
+    {
+        return;
+    }
+    if ((vertical_line ? w : h) < 2)
+    {
+        /* a border of one pixel has nothing inside it: take the color of the titlebar */
+        GdkRGBA rgba;
+        cairo_surface_t *surface;
+        cairo_t *cr;
+
+        tabbingSampleColor (c->screen_info, state, &rgba);
+        surface = xfwmPixmapCreateSurface (pm, FALSE);
+        cr = cairo_create (surface);
+        gdk_cairo_set_source_rgba (cr, &rgba);
+        cairo_paint (cr);
+        cairo_destroy (cr);
+        cairo_surface_destroy (surface);
+        mask_gc = XCreateGC (dpy, pm->mask, 0, NULL);
+        XSetForeground (dpy, mask_gc, 1);
+        XFillRectangle (dpy, pm->mask, mask_gc, 0, 0, w, h);
+        XFreeGC (dpy, mask_gc);
+#ifdef HAVE_RENDER
+        xfwmPixmapRefreshPict (pm);
+#endif
+        return;
+    }
+    gc = XCreateGC (dpy, pm->pixmap, 0, NULL);
+    mask_gc = XCreateGC (dpy, pm->mask, 0, NULL);
+    if (vertical_line)
+    {
+        int from = first ? 1 : w - 2, to = first ? 0 : w - 1;
+        XCopyArea (dpy, pm->pixmap, pm->pixmap, gc, from, 0, 1, h, to, 0);
+        XCopyArea (dpy, pm->mask, pm->mask, mask_gc, from, 0, 1, h, to, 0);
+    }
+    else
+    {
+        int from = first ? 1 : h - 2, to = first ? 0 : h - 1;
+        XCopyArea (dpy, pm->pixmap, pm->pixmap, gc, 0, from, w, 1, 0, to);
+        XCopyArea (dpy, pm->mask, pm->mask, mask_gc, 0, from, w, 1, 0, to);
+    }
+    XFreeGC (dpy, gc);
+    XFreeGC (dpy, mask_gc);
+#ifdef HAVE_RENDER
+    xfwmPixmapRefreshPict (pm);
+#endif
+}
+
+static void
+frameSetCornerBG (Client * c, int corner, int state)
+{
+    ScreenInfo *screen_info = c->screen_info;
+    xfwmPixmap square;
+
+    if (frameSquareCorner (c, corner, state, &square))
+    {
+        xfwmWindowSetBG (&c->corners[corner], &square);
+        xfwmPixmapFree (&square);
+    }
+    else if (!xfwmPixmapNone (&screen_info->corners_stretch[corner][state]))
+    {
+        xfwmWindowSetBG (&c->corners[corner], &screen_info->corners_stretch[corner][state]);
+    }
+    else
+    {
+        xfwmWindowSetBG (&c->corners[corner], &screen_info->corners[corner][state]);
+    }
+}
+
 static void
 frameSetShape (Client * c, int state, FramePixmap * frame_pix, int button_x[BUTTON_COUNT])
 {
@@ -714,7 +871,15 @@ frameSetShape (Client * c, int state, FramePixmap * frame_pix, int button_x[BUTT
         {
             if (xfwmWindowVisible (&c->corners[i]))
             {
-                if (!xfwmPixmapNone (&screen_info->corners_stretch[i][state]))
+                xfwmPixmap square;
+
+                if (frameSquareCorner (c, i, state, &square))
+                {
+                    XShapeCombineMask (display_info->dpy, MYWINDOW_XWINDOW (c->corners[i]),
+                                       ShapeBounding, 0, 0, square.mask, ShapeSet);
+                    xfwmPixmapFree (&square);
+                }
+                else if (!xfwmPixmapNone (&screen_info->corners_stretch[i][state]))
                 {
                     XShapeCombineMask (display_info->dpy, MYWINDOW_XWINDOW (c->corners[i]),
                                        ShapeBounding, 0, 0, screen_info->corners_stretch[i][state].mask, ShapeSet);
@@ -1081,14 +1246,7 @@ frameDrawWin (Client * c)
         {
             for (i = 0; i < CORNER_COUNT; i++)
             {
-                if (!xfwmPixmapNone (&screen_info->corners_stretch[i][state]))
-                {
-                    xfwmWindowSetBG (&c->corners[i], &screen_info->corners_stretch[i][state]);
-                }
-                else
-                {
-                    xfwmWindowSetBG (&c->corners[i], &screen_info->corners[i][state]);
-                }
+                frameSetCornerBG (c, i, state);
             }
         }
 
@@ -1129,6 +1287,10 @@ frameDrawWin (Client * c)
                         0, 0, frameLeft (c), left_height,
                         FALSE, FALSE);
                 }
+                if (tabbingSplitEdges (c) & TAB_EDGE_LEFT)
+                {
+                    frameFlattenEdge (c, &frame_pix.pm_sides[SIDE_LEFT], TRUE, TRUE, state);
+                }
                 xfwmWindowSetBG (&c->sides[SIDE_LEFT],
                     &frame_pix.pm_sides[SIDE_LEFT]);
                 xfwmWindowShow (&c->sides[SIDE_LEFT], 0, frameTop (c),
@@ -1149,6 +1311,10 @@ frameDrawWin (Client * c)
                         &frame_pix.pm_sides[SIDE_RIGHT],
                         0, 0, frameRight (c), right_height,
                         FALSE, FALSE);
+                }
+                if (tabbingSplitEdges (c) & TAB_EDGE_RIGHT)
+                {
+                    frameFlattenEdge (c, &frame_pix.pm_sides[SIDE_RIGHT], TRUE, FALSE, state);
                 }
                 xfwmWindowSetBG (&c->sides[SIDE_RIGHT],
                     &frame_pix.pm_sides[SIDE_RIGHT]);
@@ -1172,6 +1338,10 @@ frameDrawWin (Client * c)
                     &frame_pix.pm_sides[SIDE_BOTTOM],
                     0, 0, bottom_width, frameBottom (c),
                     FALSE, FALSE);
+            }
+            if (tabbingSplitEdges (c) & TAB_EDGE_BOTTOM)
+            {
+                frameFlattenEdge (c, &frame_pix.pm_sides[SIDE_BOTTOM], FALSE, FALSE, state);
             }
             xfwmWindowSetBG (&c->sides[SIDE_BOTTOM],
                 &frame_pix.pm_sides[SIDE_BOTTOM]);

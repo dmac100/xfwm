@@ -69,6 +69,14 @@ struct _TabDock
 /* layout */
 gboolean                 tabbingIsDocked                        (Client *);
 gboolean                 tabbingIsTabbed                        (Client *);
+void                     tabbingSampleColor                     (ScreenInfo *,
+                                                                 int,
+                                                                 GdkRGBA *);
+void                     tabbingSampleBorder                    (ScreenInfo *,
+                                                                 int,
+                                                                 int,
+                                                                 GdkRGBA *);
+guint                    tabbingSplitEdges                      (Client *);
 gboolean                 tabbingIsHidden                        (Client *);
 gboolean                 tabbingSameDock                        (Client *,
                                                                  Client *);

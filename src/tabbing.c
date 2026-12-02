@@ -244,6 +244,44 @@ tabbingIsTabbed (Client *c)
     return (c->tab_node != NULL && c->tab_node->clients->next != NULL);
 }
 
+static guint
+nodeSplitEdges (TabNode *split, const GdkRectangle *r)
+{
+    guint edges = 0;
+
+    if (split == NULL || split->child[0] == NULL)
+    {
+        return 0;
+    }
+    if (split->splitter_rect.width > 0 && split->splitter_rect.height > 0)
+    {
+        const GdkRectangle *s = &split->splitter_rect;
+        gboolean overlap_y = (s->y < r->y + r->height && r->y < s->y + s->height);
+        gboolean overlap_x = (s->x < r->x + r->width && r->x < s->x + s->width);
+
+        if (overlap_y && s->x + s->width == r->x)
+            edges |= TAB_EDGE_LEFT;
+        if (overlap_y && r->x + r->width == s->x)
+            edges |= TAB_EDGE_RIGHT;
+        if (overlap_x && s->y + s->height == r->y)
+            edges |= TAB_EDGE_TOP;
+        if (overlap_x && r->y + r->height == s->y)
+            edges |= TAB_EDGE_BOTTOM;
+    }
+    return edges | nodeSplitEdges (split->child[0], r) | nodeSplitEdges (split->child[1], r);
+}
+
+/* the edges of the window's panel that touch a splitter */
+guint
+tabbingSplitEdges (Client *c)
+{
+    if (c->tab_node == NULL || c->tab_node->dock == NULL)
+    {
+        return 0;
+    }
+    return nodeSplitEdges (c->tab_node->dock->root, &c->tab_node->rect);
+}
+
 /* whether the window is behind another tab */
 gboolean
 tabbingIsHidden (Client *c)
@@ -386,7 +424,7 @@ placeClient (Client *c, GdkRectangle rect, gboolean redraw)
 /* ------------------------------------------------------------------ splitters */
 
 static void
-sampleThemeColor (ScreenInfo *screen_info, int state, GdkRGBA *rgba)
+sampleThemeColorAt (ScreenInfo *screen_info, int state, GdkRGBA *rgba, gboolean top)
 {
     Display *dpy = myScreenGetXDisplay (screen_info);
     xfwmPixmap *pm;
@@ -410,7 +448,40 @@ sampleThemeColor (ScreenInfo *screen_info, int state, GdkRGBA *rgba)
     }
 
     myDisplayErrorTrapPush (screen_info->display_info);
-    image = XGetImage (dpy, pm->pixmap, pm->width / 2, pm->height / 2, 1, 1, AllPlanes, ZPixmap);
+    image = XGetImage (dpy, pm->pixmap, pm->width / 2, top ? 0 : pm->height / 2, 1, 1, AllPlanes, ZPixmap);
+    if (image)
+    {
+        color.pixel = XGetPixel (image, 0, 0);
+        XQueryColor (dpy, screen_info->cmap, &color);
+        rgba->red = color.red / 65535.0;
+        rgba->green = color.green / 65535.0;
+        rgba->blue = color.blue / 65535.0;
+        rgba->alpha = 1.0;
+        XDestroyImage (image);
+    }
+    myDisplayErrorTrapPopIgnored (screen_info->display_info);
+}
+
+/* the color of the 1px outline at the outside of a side of the frame */
+void
+tabbingSampleBorder (ScreenInfo *screen_info, int side, int state, GdkRGBA *rgba)
+{
+    Display *dpy = myScreenGetXDisplay (screen_info);
+    xfwmPixmap *pm = &screen_info->sides_stretch[side][state];
+    XImage *image;
+    XColor color;
+
+    if (xfwmPixmapNone (pm))
+    {
+        pm = &screen_info->sides[side][state];
+    }
+    sampleThemeColorAt (screen_info, state, rgba, TRUE);
+    if (xfwmPixmapNone (pm))
+    {
+        return;
+    }
+    myDisplayErrorTrapPush (screen_info->display_info);
+    image = XGetImage (dpy, pm->pixmap, side == SIDE_RIGHT ? pm->width - 1 : 0, pm->height / 2, 1, 1, AllPlanes, ZPixmap);
     if (image)
     {
         color.pixel = XGetPixel (image, 0, 0);
@@ -425,6 +496,18 @@ sampleThemeColor (ScreenInfo *screen_info, int state, GdkRGBA *rgba)
 }
 
 static void
+sampleThemeColor (ScreenInfo *screen_info, int state, GdkRGBA *rgba)
+{
+    sampleThemeColorAt (screen_info, state, rgba, FALSE);
+}
+
+void
+tabbingSampleColor (ScreenInfo *screen_info, int state, GdkRGBA *rgba)
+{
+    sampleThemeColor (screen_info, state, rgba);
+}
+
+static void
 splitterDraw (TabNode *node)
 {
     ScreenInfo *screen_info = node->dock->screen_info;
@@ -434,7 +517,7 @@ splitterDraw (TabNode *node)
     cairo_surface_t *surface;
     cairo_t *cr;
     xfwmPixmap pm;
-    GdkRGBA base, ink;
+    GdkRGBA base, ink, edge;
     Client *focus;
     int state, i;
 
@@ -446,6 +529,7 @@ splitterDraw (TabNode *node)
     focus = clientGetFocus ();
     state = (focus && focus->tab_node && focus->tab_node->dock == node->dock) ? ACTIVE : INACTIVE;
     sampleThemeColor (screen_info, state, &base);
+    sampleThemeColorAt (screen_info, state, &edge, TRUE);
     ink = screen_info->title_colors[state];
 
     xfwmPixmapInit (screen_info, &pm);
@@ -456,14 +540,51 @@ splitterDraw (TabNode *node)
     gdk_cairo_set_source_rgba (cr, &base);
     cairo_paint (cr);
 
+    /* the ends keep a pixel border like the top of the titlebar, with the bevel between */
+    gdk_cairo_set_source_rgba (cr, &edge);
+    if (node->side_by_side)
+    {
+        cairo_rectangle (cr, 0, 0, width, 1);
+        cairo_rectangle (cr, 0, height - 1, width, 1);
+    }
+    else
+    {
+        /* the outline of the window edges continues along the ends that meet them */
+        GdkRGBA outline;
+
+        if (node->splitter_rect.x <= node->dock->rect.x)
+        {
+            tabbingSampleBorder (screen_info, SIDE_LEFT, state, &outline);
+            gdk_cairo_set_source_rgba (cr, &outline);
+            cairo_rectangle (cr, 0, 0, 1, height);
+            cairo_fill (cr);
+        }
+        if (node->splitter_rect.x + node->splitter_rect.width >= node->dock->rect.x + node->dock->rect.width)
+        {
+            tabbingSampleBorder (screen_info, SIDE_RIGHT, state, &outline);
+            gdk_cairo_set_source_rgba (cr, &outline);
+            cairo_rectangle (cr, width - 1, 0, 1, height);
+            cairo_fill (cr);
+        }
+        gdk_cairo_set_source_rgba (cr, &edge);
+    }
+    cairo_fill (cr);
+
     /* bevel along the long sides */
     cairo_set_source_rgba (cr, 1, 1, 1, 0.25);
-    cairo_rectangle (cr, 0, 0, node->side_by_side ? 1 : width, node->side_by_side ? height : 1);
+    if (node->side_by_side)
+    {
+        cairo_rectangle (cr, 0, 1, 1, height - 2);
+    }
+    else
+    {
+        cairo_rectangle (cr, 0, 0, width, 1);
+    }
     cairo_fill (cr);
     cairo_set_source_rgba (cr, 0, 0, 0, 0.35);
     if (node->side_by_side)
     {
-        cairo_rectangle (cr, width - 1, 0, 1, height);
+        cairo_rectangle (cr, width - 1, 1, 1, height - 2);
     }
     else
     {

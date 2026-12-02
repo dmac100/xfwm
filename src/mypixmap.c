@@ -720,7 +720,7 @@ xpm_image_load (const char *filename, xfwmColorSymbol *color_sym)
 }
 
 #ifdef HAVE_RENDER
-static void
+void
 xfwmPixmapRefreshPict (xfwmPixmap * pm)
 {
     ScreenInfo * screen_info;
