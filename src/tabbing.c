@@ -2498,3 +2498,452 @@ tabbingSplitterButtonPress (DisplayInfo *display_info, XfwmEventButton *event)
 
     return TRUE;
 }
+
+/* ------------------------------------------------------------------ toggling every window */
+
+/* how much of the larger of two windows must be covered for them to share tabs */
+#define GROUP_TAB_OVERLAP       0.8
+
+/* a set of windows that is laid out together: their rectangles are those of their frames */
+typedef struct
+{
+    GList *clients;
+    GdkRectangle rect;
+}
+Group;
+
+static gboolean
+canGroup (Client *c, guint ws)
+{
+    return (isDockable (c) && !c->tab_node &&
+            FLAG_TEST (c->xfwm_flags, XFWM_FLAG_VISIBLE) &&
+            !FLAG_TEST (c->flags, CLIENT_FLAG_ICONIFIED | CLIENT_FLAG_STICKY) &&
+            c->win_layer == WIN_LAYER_NORMAL &&
+            c->win_workspace == ws);
+}
+
+static gint
+rectArea (const GdkRectangle *r)
+{
+    return MAX (r->width, 0) * MAX (r->height, 0);
+}
+
+static gboolean
+rectsOverlapMostly (const GdkRectangle *a, const GdkRectangle *b)
+{
+    GdkRectangle both;
+    gint larger;
+
+    if (!gdk_rectangle_intersect (a, b, &both))
+    {
+        return FALSE;
+    }
+    larger = MAX (rectArea (a), rectArea (b));
+
+    return larger > 0 && rectArea (&both) >= larger * GROUP_TAB_OVERLAP;
+}
+
+static void
+groupFree (Group *group)
+{
+    g_list_free (group->clients);
+    g_free (group);
+}
+
+/* windows that mostly cover each other become the tabs of one panel */
+static GList *
+groupByOverlap (GList *windows)
+{
+    GList *groups = NULL;
+    GList *l, *g, *next;
+
+    for (l = windows; l; l = l->next)
+    {
+        Group *group = g_new0 (Group, 1);
+
+        group->clients = g_list_append (NULL, l->data);
+        frameGeometry (l->data, &group->rect);
+        groups = g_list_append (groups, group);
+    }
+
+    /* merge until nothing overlaps any more */
+    for (gboolean merged = TRUE; merged;)
+    {
+        merged = FALSE;
+        for (g = groups; g && !merged; g = g->next)
+        {
+            for (next = g->next; next; next = next->next)
+            {
+                Group *a = g->data;
+                Group *b = next->data;
+
+                if (rectsOverlapMostly (&a->rect, &b->rect))
+                {
+                    a->clients = g_list_concat (a->clients, b->clients);
+                    b->clients = NULL;
+                    gdk_rectangle_union (&a->rect, &b->rect, &a->rect);
+                    groups = g_list_remove (groups, b);
+                    groupFree (b);
+                    merged = TRUE;
+                    break;
+                }
+            }
+        }
+    }
+
+    return groups;
+}
+
+static gint
+compareByX (gconstpointer a, gconstpointer b)
+{
+    return ((const Group *) a)->rect.x - ((const Group *) b)->rect.x;
+}
+
+static gint
+compareByY (gconstpointer a, gconstpointer b)
+{
+    return ((const Group *) a)->rect.y - ((const Group *) b)->rect.y;
+}
+
+/*
+ * The best place in a list of groups, sorted along one axis, to cut it in two: the
+ * one where the groups on the two sides are the least across each other. Returns
+ * the number of groups before the cut, and the room at the cut in "gap", which is
+ * negative where they overlap.
+ */
+static gint
+findCut (GList *sorted, gboolean horizontal, gint *gap, gint *position)
+{
+    gint count = g_list_length (sorted);
+    gint *ends = g_new (gint, count);
+    gint *starts = g_new (gint, count);
+    gint best = 0;
+    gint i = 0;
+
+    *position = 0;
+    GList *l;
+
+    *gap = G_MININT;
+    for (l = sorted; l; l = l->next, i++)
+    {
+        const GdkRectangle *r = &((Group *) l->data)->rect;
+
+        starts[i] = horizontal ? r->x : r->y;
+        ends[i] = starts[i] + (horizontal ? r->width : r->height);
+    }
+    /* the furthest end of everything before, and the nearest start of everything after */
+    for (i = 1; i < count; i++)
+    {
+        ends[i] = MAX (ends[i], ends[i - 1]);
+    }
+    for (i = count - 2; i >= 0; i--)
+    {
+        starts[i] = MIN (starts[i], starts[i + 1]);
+    }
+    for (i = 0; i < count - 1; i++)
+    {
+        gint room = starts[i + 1] - ends[i];
+
+        if (room > *gap)
+        {
+            *gap = room;
+            best = i + 1;
+            *position = (ends[i] + starts[i + 1]) / 2;
+        }
+    }
+    g_free (ends);
+    g_free (starts);
+
+    return best;
+}
+
+static void
+groupsBounds (GList *groups, GdkRectangle *rect)
+{
+    GList *l;
+
+    *rect = ((Group *) groups->data)->rect;
+    for (l = groups->next; l; l = l->next)
+    {
+        gdk_rectangle_union (rect, &((Group *) l->data)->rect, rect);
+    }
+}
+
+/*
+ * Builds the tree of a dock from windows where they are: groups that are beside
+ * each other are split, with the splitter in the space between them so that every
+ * window keeps its edges as far as it can. "cell" is the area the groups are
+ * given. Takes over the list and the groups in it.
+ */
+static TabNode *
+buildNode (TabDock *dock, GList *groups, GdkRectangle cell)
+{
+    GList *sorted, *first = NULL, *second = NULL, *l;
+    gint cut, gap_x, gap_y, cut_x, cut_y, pos_x, pos_y, pos, i, size, start;
+    gboolean horizontal;
+    GdkRectangle all, b0, b1, first_cell, second_cell;
+    TabNode *node;
+
+    if (!groups->next)
+    {
+        Group *group = groups->data;
+        TabNode *panel = panelNew (dock, group->clients->data);
+
+        for (l = group->clients->next; l; l = l->next)
+        {
+            Client *c = l->data;
+
+            panel->clients = g_list_append (panel->clients, c);
+            c->tab_node = panel;
+        }
+        g_list_free (groups);
+        groupFree (group);
+
+        return panel;
+    }
+
+    /* split where no window is in the way, along the axis with the most room */
+    sorted = g_list_sort (g_list_copy (groups), compareByX);
+    cut_x = findCut (sorted, TRUE, &gap_x, &pos_x);
+    g_list_free (sorted);
+    sorted = g_list_sort (g_list_copy (groups), compareByY);
+    cut_y = findCut (sorted, FALSE, &gap_y, &pos_y);
+    g_list_free (sorted);
+
+    groupsBounds (groups, &all);
+    /* the axis along which the windows are the least across each other, for their size */
+    if ((gdouble) gap_x / MAX (all.width, 1) >= (gdouble) gap_y / MAX (all.height, 1))
+    {
+        horizontal = TRUE;
+        groups = g_list_sort (groups, compareByX);
+        cut = cut_x;
+        pos = pos_x;
+    }
+    else
+    {
+        horizontal = FALSE;
+        groups = g_list_sort (groups, compareByY);
+        cut = cut_y;
+        pos = pos_y;
+    }
+
+    for (l = groups, i = 0; l; l = l->next, i++)
+    {
+        if (i < cut)
+        {
+            first = g_list_append (first, l->data);
+        }
+        else
+        {
+            second = g_list_append (second, l->data);
+        }
+    }
+    g_list_free (groups);
+    groupsBounds (first, &b0);
+    groupsBounds (second, &b1);
+
+    /* the splitter goes in the space between the windows, so they keep their edges */
+    start = horizontal ? cell.x : cell.y;
+    size = horizontal ? cell.width : cell.height;
+    first_cell = second_cell = cell;
+    if (horizontal)
+    {
+        first_cell.width = CLAMP (pos - SPLITTER_SIZE / 2 - start, 1, MAX (size - SPLITTER_SIZE - 1, 1));
+        second_cell.x = cell.x + first_cell.width + SPLITTER_SIZE;
+        second_cell.width = MAX (cell.width - first_cell.width - SPLITTER_SIZE, 1);
+    }
+    else
+    {
+        first_cell.height = CLAMP (pos - SPLITTER_SIZE / 2 - start, 1, MAX (size - SPLITTER_SIZE - 1, 1));
+        second_cell.y = cell.y + first_cell.height + SPLITTER_SIZE;
+        second_cell.height = MAX (cell.height - first_cell.height - SPLITTER_SIZE, 1);
+    }
+
+    node = g_new0 (TabNode, 1);
+    node->dock = dock;
+    node->side_by_side = horizontal;
+    node->ratio = (gdouble) (horizontal ? first_cell.width : first_cell.height) /
+                  MAX (size - SPLITTER_SIZE, 1);
+    node->child[0] = buildNode (dock, first, first_cell);
+    node->child[1] = buildNode (dock, second, second_cell);
+    node->child[0]->parent = node;
+    node->child[1]->parent = node;
+    splitterCreate (node);
+
+    return node;
+}
+
+/* puts every window of the workspace that can be in one dock, where they are now */
+static void
+groupWorkspace (ScreenInfo *screen_info)
+{
+    guint ws = screen_info->current_ws;
+    Client *focus = clientGetFocus ();
+    GList *windows = NULL, *groups, *panels = NULL, *l, *m;
+    TabDock *dock;
+    Client *c;
+    guint i;
+
+    for (c = screen_info->clients, i = 0; i < screen_info->client_count; c = c->next, i++)
+    {
+        if (canGroup (c, ws))
+        {
+            windows = g_list_append (windows, c);
+        }
+    }
+    if (!windows || !windows->next)
+    {
+        g_list_free (windows);
+        return;
+    }
+
+    applying++;
+    for (l = windows; l; l = l->next)
+    {
+        rememberFloatingSize (l->data);
+        prepareForDock (l->data);
+    }
+    applying--;
+
+    /* the tabs of a panel go left to right in the order the windows were opened */
+    groups = groupByOverlap (windows);
+    g_list_free (windows);
+
+    dock = g_new0 (TabDock, 1);
+    dock->screen_info = screen_info;
+    groupsBounds (groups, &dock->rect);
+    dock->restore = dock->rect;
+    dock->root = buildNode (dock, groups, dock->rect);
+    nodeLayout (dock->root, dock->rect);
+    docks = g_list_append (docks, dock);
+
+    /* the window on top of each panel is the one that is shown */
+    nodePanels (dock->root, &panels);
+    for (l = panels; l; l = l->next)
+    {
+        TabNode *panel = l->data;
+        gint top = -1;
+
+        for (m = panel->clients; m; m = m->next)
+        {
+            gint level = (m->data == focus) ? G_MAXINT : g_list_index (screen_info->windows_stack, m->data);
+
+            if (level > top)
+            {
+                top = level;
+                panel->current = m->data;
+            }
+        }
+        for (m = panel->clients; m; m = m->next)
+        {
+            if (m->data != panel->current)
+            {
+                hideClient (m->data);
+            }
+        }
+    }
+    g_list_free (panels);
+
+    tabbingApply (dock, TRUE);
+}
+
+/* puts every window of the workspace that is in a dock back on its own, where it is now */
+static void
+splitWorkspace (ScreenInfo *screen_info)
+{
+    guint ws = screen_info->current_ws;
+    GList *members = NULL, *rects = NULL, *l, *r;
+    Client *c;
+    guint i;
+
+    for (c = screen_info->clients, i = 0; i < screen_info->client_count; c = c->next, i++)
+    {
+        if (c->tab_node && (c->win_workspace == ws || FLAG_TEST (c->flags, CLIENT_FLAG_STICKY)))
+        {
+            GdkRectangle *rect = g_new (GdkRectangle, 1);
+
+            *rect = c->tab_node->rect;
+            members = g_list_append (members, c);
+            rects = g_list_append (rects, rect);
+        }
+    }
+
+    for (l = members, r = rects; l; l = l->next, r = r->next)
+    {
+        c = l->data;
+        /* the dock goes by itself when its last window leaves */
+        leavePanel (c);
+        placeClient (c, *(GdkRectangle *) r->data, TRUE);
+        showAgain (c);
+    }
+    g_list_free (members);
+    g_list_free_full (rects, g_free);
+}
+
+/* groups the windows of the current workspace, or splits them if some are grouped already */
+void
+tabbingToggleSplit (ScreenInfo *screen_info)
+{
+    Client *c;
+    guint i;
+    gboolean grouped = FALSE;
+
+    for (c = screen_info->clients, i = 0; i < screen_info->client_count; c = c->next, i++)
+    {
+        if (c->tab_node && (c->win_workspace == screen_info->current_ws ||
+                            FLAG_TEST (c->flags, CLIENT_FLAG_STICKY)))
+        {
+            grouped = TRUE;
+            break;
+        }
+    }
+
+    myDisplayErrorTrapPush (screen_info->display_info);
+    if (grouped)
+    {
+        splitWorkspace (screen_info);
+    }
+    else
+    {
+        groupWorkspace (screen_info);
+    }
+    myDisplayErrorTrapPopIgnored (screen_info->display_info);
+}
+
+/* ------------------------------------------------------------------ centering */
+
+#define CENTER_FRACTION         0.8
+
+/* puts a window, or its whole dock, in the middle of the screen with 80% of its width and height */
+void
+tabbingCenterWindow (Client *c)
+{
+    GdkRectangle monitor, space, rect;
+    TabDock *dock = dockOf (c);
+
+    if (!dock && !isDockable (c))
+    {
+        return;
+    }
+    myScreenFindMonitorAtPoint (c->screen_info, frameX (c) + frameWidth (c) / 2,
+                                frameY (c) + frameHeight (c) / 2, &monitor);
+    space = clientMaxSpaceForGeometry (c, monitor);
+    rect.width = (gint) (space.width * CENTER_FRACTION);
+    rect.height = (gint) (space.height * CENTER_FRACTION);
+    rect.x = space.x + (space.width - rect.width) / 2;
+    rect.y = space.y + (space.height - rect.height) / 2;
+
+    if (dock)
+    {
+        dock->maximized = FALSE;
+        dock->rect = rect;
+        tabbingApply (dock, TRUE);
+        return;
+    }
+
+    applying++;
+    prepareForDock (c);
+    applying--;
+    placeClient (c, rect, TRUE);
+}

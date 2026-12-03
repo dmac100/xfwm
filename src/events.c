@@ -329,6 +329,9 @@ handleKeyPress (DisplayInfo *display_info, XfwmEventKey *event)
             case KEY_CYCLE_REVERSE_WINDOWS:
                 clientCycle (c, event);
                 break;
+            case KEY_CENTER_WINDOW:
+                tabbingCenterWindow (c);
+                break;
             case KEY_CLOSE_WINDOW:
                 clientClose (c);
                 break;
@@ -555,6 +558,10 @@ handleKeyPress (DisplayInfo *display_info, XfwmEventKey *event)
         case KEY_SHOW_DESKTOP:
             status = EVENT_FILTER_REMOVE;
             toggle_show_desktop (ev_screen_info);
+            break;
+        case KEY_TOGGLE_SPLIT:
+            status = EVENT_FILTER_REMOVE;
+            tabbingToggleSplit (ev_screen_info);
             break;
         default:
             break;

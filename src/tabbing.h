@@ -136,6 +136,8 @@ void                     tabbingRedraw                          (Client *);
 /* mouse */
 void                     tabbingDrag                            (Client *,
                                                                  XfwmEventButton *);
+void                     tabbingToggleSplit                     (ScreenInfo *);
+void                     tabbingCenterWindow                    (Client *);
 gboolean                 tabbingSplitterButtonPress             (DisplayInfo *,
                                                                  XfwmEventButton *);
 
