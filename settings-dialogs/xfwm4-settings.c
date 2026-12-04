@@ -1649,6 +1649,24 @@ xfwm_settings_initialize_shortcuts (XfwmSettings *settings)
 
       g_list_free (feature_list);
     }
+
+  /* Shortcuts added by the tabbing/splitting feature, unknown to libxfce4kbd */
+  {
+    static const struct { const gchar *name; const gchar *feature; } extra[] = {
+      { N_("Group/ungroup windows"), "toggle_split_key" },
+      { N_("Resize window"), "center_window_key" },
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS (extra); i++)
+      {
+        gtk_list_store_append (GTK_LIST_STORE (model), &iter);
+        gtk_list_store_set (GTK_LIST_STORE (model), &iter,
+                            SHORTCUTS_NAME_COLUMN, _(extra[i].name),
+                            SHORTCUTS_FEATURE_COLUMN, extra[i].feature,
+                            -1);
+      }
+  }
 }
 
 
