@@ -83,6 +83,8 @@ void                     tabbingSampleBorder                    (ScreenInfo *,
 gboolean                 tabbingShowsButton                     (Client *,
                                                                  gboolean);
 guint                    tabbingSplitEdges                      (Client *);
+gboolean                 tabbingSplitRect                       (Client *,
+                                                                 GdkRectangle *);
 gboolean                 tabbingIsHidden                        (Client *);
 gboolean                 tabbingSameDock                        (Client *,
                                                                  Client *);

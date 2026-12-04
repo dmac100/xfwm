@@ -54,6 +54,7 @@
 #include "display.h"
 #include "screen.h"
 #include "client.h"
+#include "tabbing.h"
 #include "frame.h"
 #include "hints.h"
 #include "compositor.h"
@@ -2542,6 +2543,7 @@ paint_all (ScreenInfo *screen_info, XserverRegion region, gushort buffer)
     for (list = g_list_last(screen_info->cwindows); list; list = g_list_previous (list))
     {
         XserverRegion shadowClip;
+        GdkRectangle group;
 
         cw = (CWindow *) list->data;
         shadowClip = None;
@@ -2557,6 +2559,21 @@ paint_all (ScreenInfo *screen_info, XserverRegion region, gushort buffer)
         {
             shadowClip = XFixesCreateRegion (dpy, NULL, 0);
             XFixesSubtractRegion (dpy, shadowClip, cw->borderClip, cw->borderSize);
+
+            /* Windows split in a group share one shadow: keep it off the group itself */
+            if (cw->c && tabbingSplitRect (cw->c, &group))
+            {
+                XRectangle gr;
+                XserverRegion groupRegion;
+
+                gr.x = group.x;
+                gr.y = group.y;
+                gr.width = group.width;
+                gr.height = group.height;
+                groupRegion = XFixesCreateRegion (dpy, &gr, 1);
+                XFixesSubtractRegion (dpy, shadowClip, shadowClip, groupRegion);
+                XFixesDestroyRegion (dpy, groupRegion);
+            }
 
             XFixesSetPictureClipRegion (dpy, paint_buffer, 0, 0, shadowClip);
             XRenderComposite (dpy, PictOpOver, screen_info->blackPicture, cw->shadow,

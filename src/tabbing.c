@@ -308,6 +308,19 @@ tabbingSplitEdges (Client *c)
     return nodeSplitEdges (c->tab_node->dock->root, &c->tab_node->rect);
 }
 
+/* the area of the whole group when the window is in one that is split */
+gboolean
+tabbingSplitRect (Client *c, GdkRectangle *rect)
+{
+    if (c->tab_node == NULL || c->tab_node->dock == NULL ||
+        nodeIsPanel (c->tab_node->dock->root))
+    {
+        return FALSE;
+    }
+    *rect = c->tab_node->dock->rect;
+    return TRUE;
+}
+
 /* whether the window is behind another tab */
 gboolean
 tabbingIsHidden (Client *c)
