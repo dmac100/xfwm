@@ -42,6 +42,7 @@
 #include "focus.h"
 #include "frame.h"
 #include "hints.h"
+#include "misc.h"
 #include "mypixmap.h"
 #include "netwm.h"
 #include "placement.h"
@@ -2525,6 +2526,58 @@ typedef struct
 }
 Group;
 
+/* the monitor that has the middle of a rectangle, or the nearest one */
+static void
+rectMonitor (ScreenInfo *screen_info, const GdkRectangle *rect, GdkRectangle *monitor)
+{
+    myScreenFindMonitorAtPoint (screen_info, rect->x + rect->width / 2,
+                                rect->y + rect->height / 2, monitor);
+}
+
+/* whether a window, or the whole of its dock, is on a monitor */
+static gboolean
+isOnMonitor (Client *c, const GdkRectangle *monitor)
+{
+    GdkRectangle rect, own;
+
+    if (c->tab_node)
+    {
+        rect = c->tab_node->dock->rect;
+    }
+    else
+    {
+        frameGeometry (c, &rect);
+    }
+    rectMonitor (c->screen_info, &rect, &own);
+
+    return gdk_rectangle_equal (&own, monitor);
+}
+
+/* the monitor of the focused window, or the one with the pointer if there is none */
+static void
+activeMonitor (ScreenInfo *screen_info, GdkRectangle *monitor)
+{
+    Client *c = clientGetFocus ();
+    GdkRectangle rect;
+    gint x = 0, y = 0;
+
+    if (c && c->screen_info == screen_info && (c->tab_node || isDockable (c)))
+    {
+        if (c->tab_node)
+        {
+            rect = c->tab_node->dock->rect;
+        }
+        else
+        {
+            frameGeometry (c, &rect);
+        }
+        rectMonitor (screen_info, &rect, monitor);
+        return;
+    }
+    getMouseXY (screen_info, &x, &y);
+    myScreenFindMonitorAtPoint (screen_info, x, y, monitor);
+}
+
 static gboolean
 canGroup (Client *c, guint ws)
 {
@@ -2787,9 +2840,9 @@ buildNode (TabDock *dock, GList *groups, GdkRectangle cell)
     return node;
 }
 
-/* puts every window of the workspace that can be in one dock, where they are now */
+/* puts every window of the workspace on a monitor that can be in one dock, where they are now */
 static void
-groupWorkspace (ScreenInfo *screen_info)
+groupWorkspace (ScreenInfo *screen_info, const GdkRectangle *monitor)
 {
     guint ws = screen_info->current_ws;
     Client *focus = clientGetFocus ();
@@ -2800,7 +2853,7 @@ groupWorkspace (ScreenInfo *screen_info)
 
     for (c = screen_info->clients, i = 0; i < screen_info->client_count; c = c->next, i++)
     {
-        if (canGroup (c, ws))
+        if (canGroup (c, ws) && isOnMonitor (c, monitor))
         {
             windows = g_list_append (windows, c);
         }
@@ -2826,6 +2879,8 @@ groupWorkspace (ScreenInfo *screen_info)
     dock = g_new0 (TabDock, 1);
     dock->screen_info = screen_info;
     groupsBounds (groups, &dock->rect);
+    /* a window that hangs over the edge must not take the dock onto the next monitor */
+    gdk_rectangle_intersect (&dock->rect, monitor, &dock->rect);
     dock->restore = dock->rect;
     dock->root = buildNode (dock, groups, dock->rect);
     nodeLayout (dock->root, dock->rect);
@@ -2861,9 +2916,9 @@ groupWorkspace (ScreenInfo *screen_info)
     tabbingApply (dock, TRUE);
 }
 
-/* puts every window of the workspace that is in a dock back on its own, where it is now */
+/* puts every window of the workspace on a monitor that is in a dock back on its own, where it is now */
 static void
-splitWorkspace (ScreenInfo *screen_info)
+splitWorkspace (ScreenInfo *screen_info, const GdkRectangle *monitor)
 {
     guint ws = screen_info->current_ws;
     GList *members = NULL, *rects = NULL, *l, *r;
@@ -2872,7 +2927,8 @@ splitWorkspace (ScreenInfo *screen_info)
 
     for (c = screen_info->clients, i = 0; i < screen_info->client_count; c = c->next, i++)
     {
-        if (c->tab_node && (c->win_workspace == ws || FLAG_TEST (c->flags, CLIENT_FLAG_STICKY)))
+        if (c->tab_node && (c->win_workspace == ws || FLAG_TEST (c->flags, CLIENT_FLAG_STICKY)) &&
+            isOnMonitor (c, monitor))
         {
             GdkRectangle *rect = g_new (GdkRectangle, 1);
 
@@ -2894,18 +2950,24 @@ splitWorkspace (ScreenInfo *screen_info)
     g_list_free_full (rects, g_free);
 }
 
-/* groups the windows of the current workspace, or splits them if some are grouped already */
+/*
+ * Groups the windows of the current workspace on the active monitor, or splits
+ * them if some are grouped already. The other monitors are left alone.
+ */
 void
 tabbingToggleSplit (ScreenInfo *screen_info)
 {
     Client *c;
     guint i;
     gboolean grouped = FALSE;
+    GdkRectangle monitor;
 
+    activeMonitor (screen_info, &monitor);
     for (c = screen_info->clients, i = 0; i < screen_info->client_count; c = c->next, i++)
     {
         if (c->tab_node && (c->win_workspace == screen_info->current_ws ||
-                            FLAG_TEST (c->flags, CLIENT_FLAG_STICKY)))
+                            FLAG_TEST (c->flags, CLIENT_FLAG_STICKY)) &&
+            isOnMonitor (c, &monitor))
         {
             grouped = TRUE;
             break;
@@ -2915,11 +2977,11 @@ tabbingToggleSplit (ScreenInfo *screen_info)
     myDisplayErrorTrapPush (screen_info->display_info);
     if (grouped)
     {
-        splitWorkspace (screen_info);
+        splitWorkspace (screen_info, &monitor);
     }
     else
     {
-        groupWorkspace (screen_info);
+        groupWorkspace (screen_info, &monitor);
     }
     myDisplayErrorTrapPopIgnored (screen_info->display_info);
 }
